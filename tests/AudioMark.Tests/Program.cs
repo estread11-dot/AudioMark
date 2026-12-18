@@ -226,6 +226,21 @@ Section("7. После других монтажных операций исхо
     Check(Path.GetFileName(plan2.AudioPath).Contains("2 уч."), "Имя составного фрагмента помечено числом участков", Path.GetFileName(plan2.AudioPath));
 }
 
+// ---------- 7б ----------
+Section("7б. Субтитры, импортированные ПОСЛЕ монтажа, ложатся на свой звук");
+{
+    // к этому моменту вырезаны 05:00–15:00 и 01:00–01:30 оригинала
+    var edited = doc.State;
+    int n = doc.ImportSubtitles(Path.ChangeExtension(lecture, ".srt"));
+    var st = doc.State;
+    var c568 = st.Cues.First(c => c.Text.StartsWith("Реплика 568:")); // оригинал 47:15
+    Check(st.TimelineToSource(c568.Start) == 2835L * R && c568.Start == (2835L - 630) * R, "Реплика стоит на том же звуке, что и в оригинале (со сдвигом на вырезанное)");
+    Check(!st.Cues.Any(c => c.Text.StartsWith("Реплика 100:")) && !st.Cues.Any(c => c.Text.StartsWith("Реплика 15:")), "Реплики вырезанных участков не появляются");
+    Check(st.Cues.All(c => c.End <= st.Length && c.End > c.Start) && n == st.Cues.Length, "Все реплики в пределах монтажа", n.ToString());
+    doc.Undo();
+    Check(ReferenceEquals(doc.State, edited), "Импорт субтитров отменяется одним Ctrl+Z");
+}
+
 // ---------- 8 ----------
 Section("8. Ошибка или отмена экспорта не приводит к потере фрагмента");
 {

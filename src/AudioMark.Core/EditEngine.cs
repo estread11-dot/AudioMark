@@ -228,6 +228,32 @@ public static class EditEngine
         return s.With(cues: SortCues(list));
     }
 
+    /// <summary>
+    /// Переносит реплики, заданные во времени ОРИГИНАЛЬНОЙ записи, на текущую монтажную шкалу:
+    /// вырезанные участки пропускаются, перенесённые — следуют за своим звуком. Реплика, попавшая
+    /// на границу монтажа, обрезается и помечается для проверки.
+    /// </summary>
+    public static List<Cue> MapSourceCues(EditState s, IReadOnlyList<Cue> sourceCues)
+    {
+        var result = new List<Cue>();
+        for (int i = 0; i < s.Segments.Length; i++)
+        {
+            var seg = s.Segments[i];
+            long off = s.SegmentOffset(i);
+            foreach (var c in sourceCues)
+            {
+                if (c.End <= seg.SrcStart || c.Start >= seg.SrcEnd) continue;
+                long a = Math.Max(c.Start, seg.SrcStart), b = Math.Min(c.End, seg.SrcEnd);
+                var mapped = c with { Start = off + (a - seg.SrcStart), End = off + (b - seg.SrcStart), NeedsReview = c.NeedsReview || a != c.Start || b != c.End };
+                // реплика, разрезанная простым разделением без удаления, склеивается обратно
+                if (result.Count > 0 && result[^1].Id == c.Id && result[^1].End == mapped.Start && i > 0 && s.Segments[i - 1].SrcEnd == seg.SrcStart)
+                    result[^1] = result[^1] with { End = mapped.End, NeedsReview = c.NeedsReview || result[^1].Start - (off - s.Segments[i - 1].Length) + s.Segments[i - 1].SrcStart != c.Start || b != c.End };
+                else result.Add(mapped);
+            }
+        }
+        return result;
+    }
+
     public static EditState ReplaceCues(EditState s, IEnumerable<Cue> cues)
     {
         int next = s.NextId;

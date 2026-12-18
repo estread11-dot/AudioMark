@@ -251,7 +251,7 @@ public sealed class YoutubeDialog : ThemedWindow
             _yt = info;
             _info.Text = $"{info.Title}\n{info.Uploader} · {TimeFmt.Hms(info.Duration)}";
             foreach (var f in info.AudioFormats)
-                _formats.Items.Add(new ComboBoxItem { Content = f + (_formats.Items.Count == 0 ? "  — лучшее качество" : ""), Tag = f });
+                _formats.Items.Add(new ComboBoxItem { Content = (_formats.Items.Count == 0 ? "Лучшее · " : "") + f, Tag = f });
             _formats.SelectedIndex = 0;
             _formats.IsEnabled = true;
             _subs.Text = info.SubtitleSummary;

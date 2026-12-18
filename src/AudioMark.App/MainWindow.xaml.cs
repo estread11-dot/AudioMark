@@ -141,6 +141,7 @@ public partial class MainWindow : Window
         Add("open", "Открыть…", OpenDialog, Idle, "open", "Открыть аудио, видео или проект", null, (Key.O, C));
         Add("openUrl", "Импорт по ссылке…", ImportUrl, Idle, "link", "Импорт звука и русских субтитров по ссылке YouTube", null, (Key.U, C));
         Add("importSubs", "Импортировать субтитры SRT/VTT…", ImportSubtitles, HasDoc, "subs", null, null, (Key.I, CS));
+        Add("fetchSubs", "Загрузить субтитры по ссылке…", FetchSubtitlesByUrl, HasDoc, "link");
         Add("save", "Сохранить проект", () => SaveProject(false), HasDoc, "save", "Сохранить проект", null, (Key.S, C));
         Add("saveAs", "Сохранить проект как…", () => SaveProject(true), HasDoc, null, null, null, (Key.S, CS));
         Add("saveFragment", "Сохранить фрагмент…", () => SaveFragment(false), HasSel, "savefrag", "Сохранить выделенный звук и текст, не изменяя лекцию", null, (Key.F, CS));
@@ -232,7 +233,7 @@ public partial class MainWindow : Window
         [
             ("_Файл", ["open", "openUrl", "importSubs", "-", "save", "saveAs", "-", "saveFragment", "cutSave", "export", "-", "#recent", "-", "close", "exit"]),
             ("_Правка", ["undo", "redo", "-", "cut", "copy", "paste", "delete", "split", "-", "selectAll", "selectNone", "selectCue", "goto", "-", "find", "findNext", "findPrev"]),
-            ("_Субтитры", ["editText", "editCue", "addCue", "-", "nextReview", "prevReview", "-", "importSubs2", "offset", "-", "fontUp", "fontDown"]),
+            ("_Субтитры", ["editText", "editCue", "addCue", "-", "nextReview", "prevReview", "-", "importSubs2", "fetchSubs", "offset", "-", "fontUp", "fontDown"]),
             ("_Треки", ["marker", "removeMarker", "renameTrack", "selectTrack", "-", "playTrackStart", "playTrackEnd", "prevTrack", "nextTrack", "-", "tracksPanel"]),
             ("_Вид", ["toolSelect", "toolScissors", "toolZoom", "-", "zoomIn", "zoomOut", "zoomSel", "zoomAll", "-", "waveUp", "waveDown", "-", "tracksPanel", "-", "themeCoffee", "themeSpruce", "themeMidnight", "themeClaude", "themePaper"]),
             ("В_оспроизведение", ["play", "playSel", "stop", "loop", "-", "home", "end", "back1", "fwd1", "back5", "fwd5", "prevCue", "nextCue"]),

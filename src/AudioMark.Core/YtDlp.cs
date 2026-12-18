@@ -151,47 +151,94 @@ public static partial class YtDlp
         static double D(JsonElement e, string n) => e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0;
     }
 
+    /// <summary>Ссылка, по которой был загружен файл (сохраняется рядом со звуком), или null.</summary>
+    public static string? SavedUrlFor(string audioPath)
+    {
+        try
+        {
+            var p = Path.Combine(Path.GetDirectoryName(audioPath)!, Path.GetFileNameWithoutExtension(audioPath) + ".url.txt");
+            return File.Exists(p) ? File.ReadAllText(p).Trim() : null;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>
+    /// Загружает только субтитры (без звука) в папку dir под именем stem. До трёх попыток с паузами.
+    /// Возвращает путь к файлу или предупреждение с причиной; ограничения YouTube не обходятся.
+    /// </summary>
+    public static async Task<(string? Path, SubtitleKind Kind, string? Warning)> DownloadSubtitlesAsync(YtInfo info, string dir, string stem,
+        IProgress<OpProgress>? progress, CancellationToken ct)
+    {
+        string? FindSub() => Directory.GetFiles(dir, stem + ".*").FirstOrDefault(f => System.IO.Path.GetExtension(f).ToLowerInvariant() is ".vtt" or ".srt");
+        var kind = info.BestSubtitleKind;
+        string? sub = FindSub();
+        if (sub is not null || kind == SubtitleKind.None) return (sub, sub is null ? SubtitleKind.None : kind, null);
+        bool author = kind == SubtitleKind.Author;
+        var langs = new List<string> { author ? info.AuthorSubLang! : info.AutoSubLang! };
+        if (!author && langs[0] != "ru") langs.Add("ru");
+        string lastErr = "";
+        int attempt = 0;
+        foreach (var (lang, delay) in new[] { (langs[0], 0), (langs[0], 8), (langs[^1], 15) })
+        {
+            attempt++;
+            progress?.Report(new OpProgress(0.95 + attempt * 0.015, attempt == 1 ? "Загрузка субтитров" : $"Загрузка субтитров: попытка {attempt} из 3"));
+            if (delay > 0) await Task.Delay(TimeSpan.FromSeconds(delay), ct).ConfigureAwait(false);
+            var args = new List<string>
+            {
+                "--no-playlist", "--no-warnings", "--encoding", "utf-8", "--skip-download",
+                author ? "--write-subs" : "--write-auto-subs", "--sub-langs", lang, "--sub-format", "vtt/best", "--sleep-subtitles", "1",
+                "-o", System.IO.Path.Combine(dir, stem.Replace("%", "%%") + ".%(ext)s"), info.Url
+            };
+            var rs = await ProcessRunner.RunAsync(Exe, args, ct, env: Env).ConfigureAwait(false);
+            sub = FindSub();
+            if (sub is not null) return (sub, kind, null);
+            lastErr = ProcessRunner.LastLines(rs.StdErr, 2);
+        }
+        bool limited = lastErr.Contains("429");
+        string warning = "Субтитры получить не удалось" +
+            (limited ? ": YouTube временно ограничил запросы субтитров с вашего адреса (ошибка 429 «слишком много запросов»). Ограничение на стороне YouTube; обычно оно снимается через несколько часов." : ".") +
+            "\n\nЗвук при этом доступен. Чтобы получить текст позже, выберите «Субтитры → Загрузить субтитры по ссылке…» — ссылка сохранена, звук заново не скачивается. " +
+            "Готовый SRT/VTT можно подключить через «Субтитры → Импортировать субтитры SRT/VTT»." +
+            (lastErr.Length > 0 ? "\n\nСообщение yt-dlp: " + lastErr : "");
+        return (null, SubtitleKind.None, warning);
+    }
+
     public static async Task<YtResult> DownloadAsync(YtInfo info, YtFormat format, string rootDir,
         IProgress<OpProgress>? progress, CancellationToken ct)
     {
         var dir = Path.Combine(rootDir, FileNaming.Sanitize(info.Title.Length > 80 ? info.Title[..80] : info.Title) + $" [{info.Id}]");
         Directory.CreateDirectory(dir);
         var stem = FileNaming.Sanitize(info.Title.Length > 100 ? info.Title[..100] : info.Title);
-        var args = new List<string>
+        var common = new List<string>
         {
-            "--no-playlist", "-f", format.Id, "--newline", "--no-warnings", "--encoding", "utf-8", "--no-mtime",
+            "--no-playlist", "--newline", "--no-warnings", "--encoding", "utf-8", "--no-mtime",
             "--ffmpeg-location", Path.GetDirectoryName(Tools.Ffmpeg)!,
-            "--progress-template", "download:AMPROG %(progress._percent_str)s %(progress._eta_str)s",
             "-o", Path.Combine(dir, stem.Replace("%", "%%") + ".%(ext)s")
         };
-        var kind = info.BestSubtitleKind;
-        if (kind == SubtitleKind.Author) args.AddRange(["--write-subs", "--sub-langs", info.AuthorSubLang!, "--sub-format", "vtt/best"]);
-        else if (kind != SubtitleKind.None) args.AddRange(["--write-auto-subs", "--sub-langs", info.AutoSubLang!, "--sub-format", "vtt/best"]);
-        args.Add(info.Url);
-
+        string[] subExt = [".vtt", ".srt", ".srv3", ".json3", ".ttml", ".txt"];
+        string? FindAudio() => Directory.GetFiles(dir, stem + ".*").FirstOrDefault(f =>
+            !subExt.Contains(Path.GetExtension(f).ToLowerInvariant()) && !f.EndsWith(".part") && !f.EndsWith(".ytdl"));
+        // Шаг 1: только звук. Сбой при получении субтитров не должен мешать загрузке звука.
         progress?.Report(new OpProgress(0, "Загрузка звуковой дорожки"));
-        var r = await ProcessRunner.RunAsync(Exe, args, ct, onOut: line =>
+        var audioArgs = new List<string>(common) { "-f", format.Id, "--progress-template", "download:AMPROG %(progress._percent_str)s %(progress._eta_str)s", info.Url };
+        var r = await ProcessRunner.RunAsync(Exe, audioArgs, ct, onOut: line =>
         {
             var m = ProgressRx().Match(line);
             if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var pct))
             {
                 var eta = m.Groups[2].Value;
-                progress?.Report(new OpProgress(pct / 100.0, "Загрузка звуковой дорожки" + (eta.Length > 0 && eta != "NA" ? $" (осталось {eta})" : "")));
+                progress?.Report(new OpProgress(pct / 100.0 * 0.95, "Загрузка звуковой дорожки" + (eta.Length > 0 && eta != "NA" ? $" (осталось {eta})" : "")));
             }
         }, env: Env).ConfigureAwait(false);
-
-        string[] subExt = [".vtt", ".srt", ".srv3", ".json3", ".ttml"];
-        var files = Directory.GetFiles(dir, stem + ".*");
-        var audio = files.FirstOrDefault(f => !subExt.Contains(Path.GetExtension(f).ToLowerInvariant()) && !f.EndsWith(".part") && !f.EndsWith(".ytdl"));
+        var audio = FindAudio();
         if (audio is null)
             throw new InvalidOperationException("Не удалось загрузить звук:\n" + ProcessRunner.LastLines(r.StdErr, 4));
-        var sub = files.FirstOrDefault(f => Path.GetExtension(f).ToLowerInvariant() is ".vtt" or ".srt");
-        string? warning = null;
-        if (sub is null && kind != SubtitleKind.None)
-        {
-            warning = "Звук загружен, но субтитры получить не удалось: " + ProcessRunner.LastLines(r.StdErr, 2);
-            kind = SubtitleKind.None;
-        }
+
+        try { await File.WriteAllTextAsync(Path.Combine(dir, stem + ".url.txt"), info.Url, ct).ConfigureAwait(false); } catch (IOException) { /* не критично */ }
+
+        // Шаг 2: субтитры отдельно, с повторами (YouTube нередко отвечает «429 Too Many Requests»).
+        var (sub, kind, warning) = await DownloadSubtitlesAsync(info, dir, stem, progress, ct).ConfigureAwait(false);
+        progress?.Report(new OpProgress(1, "Готово"));
         return new YtResult(audio, sub, kind, warning);
     }
 }

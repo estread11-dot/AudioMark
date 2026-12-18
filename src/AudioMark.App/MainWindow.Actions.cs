@@ -157,7 +157,38 @@ public partial class MainWindow
         App.Settings.Save();
         if (dlg.Result is not { } r) return;
         await OpenMedia(r.AudioPath, r.SubtitlePath, r.Kind);
-        if (r.Warning is not null) Dialogs.Info(this, "Импорт по ссылке", r.Warning);
+        if (r.Warning is not null) Dialogs.Info(this, "Импорт по ссылке", "Звук загружен и открыт.\n\n" + r.Warning);
+    }
+
+    /// <summary>Дозагрузка субтитров по ссылке для уже открытой лекции (звук заново не скачивается).</summary>
+    private async void FetchSubtitlesByUrl()
+    {
+        if (_doc is null) return;
+        var doc = _doc;
+        var audioPath = doc.Audio.Info.Path;
+        var url = Dialogs.Input(this, "Загрузить субтитры по ссылке", "Ссылка на видео, к которому относится эта запись:", YtDlp.SavedUrlFor(audioPath) ?? "https://");
+        if (url is null || !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return;
+        if (doc.State.Cues.Length > 0 && !Dialogs.Confirm(this, "Загрузить субтитры", "Текущие субтитры будут заменены загруженными. Операцию можно отменить (Ctrl+Z). Продолжить?", "Заменить")) return;
+        string? path = null, warning = null;
+        var kind = SubtitleKind.None;
+        bool ok = await RunOp("Загрузка субтитров", (p, ct) => Task.Run(async () =>
+        {
+            p.Report(new OpProgress(0.1, "Получение сведений по ссылке"));
+            var info = await YtDlp.FetchInfoAsync(url, ct);
+            if (info.BestSubtitleKind == SubtitleKind.None) { warning = info.SubtitleSummary; return; }
+            var dir = Path.Combine(Path.GetDirectoryName(audioPath)!, "Субтитры");
+            Directory.CreateDirectory(dir);
+            (path, kind, warning) = await YtDlp.DownloadSubtitlesAsync(info, dir, Path.GetFileNameWithoutExtension(audioPath) + $" [{info.Id}]", p, ct);
+        }, ct));
+        if (!ok) return;
+        if (path is null) { Dialogs.Info(this, "Загрузка субтитров", warning ?? "Субтитры получить не удалось."); return; }
+        try
+        {
+            StopPlayback();
+            int n = doc.ImportSubtitles(path, kind);
+            Notify($"Субтитры загружены: {n} реплик" + (kind is SubtitleKind.Auto or SubtitleKind.AutoTranslated ? " — АВТОМАТИЧЕСКИЕ, возможны ошибки." : "."));
+        }
+        catch (Exception ex) { Dialogs.Error(this, "Загрузка субтитров", ex.Message); }
     }
 
     private void ImportSubtitles()

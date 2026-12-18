@@ -138,8 +138,10 @@ public sealed class Document : IDisposable
     /// <summary>Заменяет субтитры (ручной импорт SRT/VTT) одной отменяемой операцией.</summary>
     public int ImportSubtitles(string path, SubtitleKind kind = SubtitleKind.Manual)
     {
-        var cues = SubtitleParser.ToCues(SubtitleParser.ParseFile(path), SampleRate, State.Length);
-        if (cues.Count == 0) throw new InvalidDataException("В файле не найдено ни одной реплики с таймкодами.");
+        // Файл субтитров описывает ОРИГИНАЛЬНУЮ запись, поэтому реплики переносятся на шкалу с учётом уже сделанного монтажа.
+        var source = SubtitleParser.ToCues(SubtitleParser.ParseFile(path), SampleRate, Pcm.Frames);
+        if (source.Count == 0) throw new InvalidDataException("В файле не найдено ни одной реплики с таймкодами.");
+        var cues = EditEngine.MapSourceCues(State, source);
         Apply(EditEngine.ReplaceCues(State, cues), "Импорт субтитров");
         SubtitleKind = kind;
         SubtitlePath = path;
