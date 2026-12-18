@@ -1,5 +1,5 @@
 ﻿; Установщик AudioMark (Inno Setup 6). Сборка: build.ps1
-#define AppVersion "1.1.0"
+#define AppVersion "1.1.1"
 
 [Setup]
 AppId={{8C2F4E1A-5B7D-4A9E-9C31-7E2D6F0A41B5}

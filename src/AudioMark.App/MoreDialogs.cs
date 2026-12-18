@@ -216,12 +216,6 @@ public sealed class YoutubeDialog : ThemedWindow
         {
             if (!YtDlp.IsAvailable)
                 _info.Text = "Не найден yt-dlp.exe. Положите его в папку tools рядом с AudioMark.exe или установите так, чтобы он был доступен в PATH. Остальные функции работают без него.";
-            try
-            {
-                var clip = Clipboard.ContainsText() ? Clipboard.GetText().Trim() : "";
-                if (clip.StartsWith("http", StringComparison.OrdinalIgnoreCase) && clip.Length < 300 && !clip.Contains('\n')) _url.Text = clip;
-            }
-            catch { /* буфер обмена занят */ }
             _url.Focus();
         };
     }
