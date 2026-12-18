@@ -212,6 +212,20 @@ public partial class MainWindow
         catch (Exception ex) { Dialogs.Error(this, "Импорт субтитров", ex.Message); }
     }
 
+    private PreviewHost MakePreviewHost() => new()
+    {
+        Play = (x, y) => { if (_doc is not null && y > x) BeginPlayback(() => _player.Play(_doc.State, _doc.Pcm, x, y)); },
+        Stop = StopPlayback,
+        Position = () => _player.IsActive && !_player.IsFilePreview ? _player.Position : -1,
+        ApplyText = edits =>
+        {
+            if (_doc is null) return false;
+            StopPlayback();
+            _doc.Apply(EditEngine.UpdateCueTexts(_doc.State, edits), $"Правка текста: {edits.Count} репл.");
+            return true;
+        }
+    };
+
     private bool SaveProject(bool saveAs)
     {
         if (_doc is null) return false;
@@ -254,10 +268,12 @@ public partial class MainWindow
         string name = "Фрагмент";
         if (st.Markers.Length > 0 || st.FirstTrackName != "Трек 1")
             name = st.GetTracks().LastOrDefault(t => t.Start <= a)?.Name ?? name;
-        var dlg = new ExportDialog(this, doc, cut ? ExportMode.CutFragment : ExportMode.Fragment, a, b, name, w => EditTextRange(w, a, b));
-        dlg.ShowDialog();
-        if (dlg.Result is not { } req) return;
         StopPlayback();
+        var dlg = new ExportDialog(this, doc, cut ? ExportMode.CutFragment : ExportMode.Fragment, a, b, name, null, MakePreviewHost());
+        dlg.ShowDialog();
+        StopPlayback();
+        if (dlg.Result is not { } req) return;
+        st = doc.State; // текст мог быть исправлен в окне фрагмента
         var plan = req.Plans[0];
         string title = cut ? "Вырезать и сохранить" : "Сохранение фрагмента";
         bool ok = await RunOp(title, async (p, ct) =>
@@ -423,6 +439,30 @@ public partial class MainWindow
             Timeline.SetCursor(pos, true, false);
             ReportReview(before, $"Разрез в {Dur(pos)}.");
         }
+    }
+
+    private void MarkIn()
+    {
+        if (_doc is null) return;
+        long pos = CurrentPos();
+        if (Timeline.HasSelection && pos < Timeline.SelEnd && !_player.IsActive) { Timeline.SetSelection(pos, Timeline.SelEnd); Notify($"Начало участка перенесено в {Dur(pos)}."); return; }
+        if (Timeline.HasSelection) Timeline.ClearSelection();
+        Timeline.MarkIn = pos;
+        Notify($"Метка начала: {Dur(pos)}. Слушайте дальше и нажмите W там, где участок заканчивается.");
+    }
+
+    private void MarkOut()
+    {
+        if (_doc is null) return;
+        long pos = CurrentPos();
+        long start = Timeline.MarkIn >= 0 ? Timeline.MarkIn : Timeline.HasSelection ? Timeline.SelStart : -1;
+        if (start < 0) { Notify("Сначала поставьте метку начала (Q)."); return; }
+        if (pos <= start) { Notify("Метка конца должна быть правее метки начала."); return; }
+        bool playing = _player.IsPlaying && !_player.IsFilePreview;
+        if (playing) StopPlayback();
+        Timeline.MarkIn = -1;
+        Timeline.SetSelection(start, pos, false);
+        Notify($"Участок {Dur(start)} – {Dur(pos)} выделен ({Dur(pos - start)}). Пробел — прослушать; «Сохранить фрагмент» или «Вырезать и сохранить» — открыть окно фрагмента.");
     }
 
     private void SelectCueRange()

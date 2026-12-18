@@ -119,7 +119,7 @@ public partial class MainWindow
             SearchBox.Text = "";
 
             Timeline.SetSelection(2831L * R, 2905L * R);
-            await SnapDialog(new ExportDialog(this, doc, ExportMode.CutFragment, 2831L * R, 2905L * R, "Вопросы слушателей"), Path.Combine(dir, "08-cut-save-dialog.png"));
+            await SnapDialog(new ExportDialog(this, doc, ExportMode.CutFragment, 2831L * R, 2905L * R, "Вопросы слушателей", null, MakePreviewHost()), Path.Combine(dir, "08-cut-save-dialog.png"));
             await SnapDialog(new ExportDialog(this, doc, ExportMode.Export, 2831L * R, 2905L * R, "Фрагмент"), Path.Combine(dir, "09-export-dialog.png"));
             await SnapDialog(new EffectsDialog(this, doc.Effects, _ => Task.CompletedTask, () => { }), Path.Combine(dir, "10-effects-dialog.png"));
             await SnapDialog(new TextEditorDialog(this, doc, 2831L * R, 2905L * R, (_, _) => { }, () => { }), Path.Combine(dir, "19-text-editor.png"));

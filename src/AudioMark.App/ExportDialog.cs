@@ -152,10 +152,13 @@ public sealed class ExportDialog : ThemedWindow
     private readonly StackPanel _trackList = new();
     private readonly TextBlock _preview = Ui.Text("", 12.5, true);
     private readonly List<(CheckBox Box, Track Track)> _tracks = new();
+    private readonly CheckBox _zip = new() { Content = "Дополнительно: один ZIP-файл (звук + текст + субтитры + описание трека)" };
+    private readonly FragmentPreview? _fragPreview;
+    private readonly PreviewHost? _host;
 
     public ExportRequest? Result { get; private set; }
 
-    public ExportDialog(Window owner, Document doc, ExportMode mode, long selA, long selB, string defaultName, Func<Window, bool>? editText = null)
+    public ExportDialog(Window owner, Document doc, ExportMode mode, long selA, long selB, string defaultName, Func<Window, bool>? editText = null, PreviewHost? host = null)
     {
         _doc = doc;
         _mode = mode;
@@ -246,10 +249,15 @@ public sealed class ExportDialog : ThemedWindow
         foreach (var c in new[] { _txt, _srt, _vtt }) { c.Checked += (_, _) => Refresh(); c.Unchecked += (_, _) => Refresh(); }
         body.Children.Add(tl);
         body.Children.Add(Ui.Text("SRT и VTT отсчитываются от начала каждого готового файла.", 12, true));
+        _zip.IsChecked = s.Text.Zip;
+        _zip.ToolTip = "Пакет удобно передавать целиком; внутри — аудио, TXT, VTT и track.json с таймкодами реплик для программы-плеера";
+        _zip.Checked += (_, _) => Refresh();
+        _zip.Unchecked += (_, _) => Refresh();
+        body.Children.Add(_zip);
         if (doc.State.Cues.Length == 0)
             body.Children.Add(Ui.Text("В проекте нет субтитров: текстовые файлы будут содержать только сведения о диапазоне.", 12, true));
 
-        if (editText is not null && doc.State.Cues.Length > 0)
+        if (host is null && editText is not null && doc.State.Cues.Length > 0)
         {
             var eb = Ui.Button("Проверить и исправить текст…", () => { if (editText(this)) Refresh(); }, false, "edit");
             eb.Margin = new Thickness(0, 8, 0, 0);
@@ -262,7 +270,21 @@ public sealed class ExportDialog : ThemedWindow
 
         var ok = Ui.Button(mode switch { ExportMode.CutFragment => "Сохранить и вырезать", ExportMode.Fragment => "Сохранить", _ => "Экспортировать" }, Accept, true);
         ok.IsDefault = true;
-        SetBody(body, ok, Ui.Button("Отмена", Close));
+        _host = host;
+        if (host is not null && mode != ExportMode.Export)
+        {
+            // Окно фрагмента: слева волна и текст отрезка, справа — параметры сохранения.
+            Width = Math.Min(1280, SystemParameters.WorkArea.Width - 40);
+            _fragPreview = new FragmentPreview(doc, selA, selB, host) { Height = 600, Margin = new Thickness(0, 0, 22, 0) };
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(590) });
+            grid.Children.Add(_fragPreview);
+            grid.Children.Add(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 600, Padding = new Thickness(0, 0, 8, 0) }.At(0, 1));
+            SetBody(grid, ok, Ui.Button("Отмена", Close));
+            Closed += (_, _) => host.Stop();
+        }
+        else SetBody(body, ok, Ui.Button("Отмена", Close));
         Loaded += (_, _) =>
         {
             Refresh();
@@ -276,7 +298,7 @@ public sealed class ExportDialog : ThemedWindow
         return (plans.Sum(p => _doc.ToSec(p.End - p.Start)), plans.Count);
     }
 
-    private TextOptions CurrentText() => new() { Txt = _txt.IsChecked == true, Srt = _srt.IsChecked == true, Vtt = _vtt.IsChecked == true };
+    private TextOptions CurrentText() => new() { Txt = _txt.IsChecked == true, Srt = _srt.IsChecked == true, Vtt = _vtt.IsChecked == true, Zip = _zip.IsChecked == true };
 
     private List<SavePlan> BuildPlans(bool validate)
     {
@@ -316,6 +338,7 @@ public sealed class ExportDialog : ThemedWindow
         var p = plans[0];
         var lines = new List<string> { p.AudioPath };
         lines.AddRange(p.TextFiles.Select(t => t.Path));
+        if (p.ZipPath is not null) lines.Add(p.ZipPath);
         if (plans.Count > 1) lines.Add($"… и ещё файлов для {plans.Count - 1} тр.");
         _preview.Text = string.Join("\n", lines);
     }
@@ -330,6 +353,12 @@ public sealed class ExportDialog : ThemedWindow
         if (_audioDir.Text.Trim().Length == 0 || _textDir.Text.Trim().Length == 0)
         {
             Dialogs.Info(this, Title, "Укажите папки для аудио и текста.");
+            return;
+        }
+        // исправления текста из окна фрагмента сначала сохраняются в проекте, затем попадают в файлы
+        if (_fragPreview is not null && _host is not null && _fragPreview.Edits() is { Count: > 0 } edits && !_host.ApplyText(edits))
+        {
+            Dialogs.Error(this, Title, "Не удалось сохранить исправления текста в проекте.");
             return;
         }
         List<SavePlan> plans;
@@ -353,7 +382,7 @@ public sealed class ExportDialog : ThemedWindow
         s.TextDir = _textDir.Text.Trim();
         s.Encode = _format.Settings.Clone();
         if (_mode == ExportMode.Export) s.Text = CurrentText();
-        else { s.Text.Srt = _srt.IsChecked == true; s.Text.Vtt = _vtt.IsChecked == true; }
+        else { s.Text.Srt = _srt.IsChecked == true; s.Text.Vtt = _vtt.IsChecked == true; s.Text.Zip = _zip.IsChecked == true; }
         s.Save();
         Result = new ExportRequest
         {

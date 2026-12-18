@@ -47,7 +47,10 @@ public sealed class TimelineView : FrameworkElement
     private Pen _tickPen = new(Brushes.Gray, 1), _cuePen = new(Brushes.Gray, 1), _cueSelPen = new(Brushes.Teal, 2), _reviewPen = new(Brushes.OrangeRed, 1.5),
         _hitPen = new(Brushes.Yellow, 1.5), _hitActivePen = new(Brushes.Yellow, 3), _selPen = new(Brushes.Teal, 2), _cursorPen = new(Brushes.White, 1),
         _markerPen = new(Brushes.Gold, 1.5), _splitPen = new(Brushes.Gray, 1), _borderPen = new(Brushes.Gray, 1);
-    private uint _waveColor = 0xFFE0914E, _axisColor = 0xFF5B3E2A;
+    private uint _waveColor = 0xFFE0914E, _axisColor = 0xFF5B3E2A, _coreColor;
+    private bool _autoHeight = true;
+    private double _autoGain = 1;
+    private long _markIn = -1;
     private readonly Typeface _typeface = new(new FontFamily("Segoe UI Variable Text, Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
     private readonly Typeface _typefaceBold = new(new FontFamily("Segoe UI Variable Text, Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
 
@@ -103,6 +106,8 @@ public sealed class TimelineView : FrameworkElement
             SearchHits.Clear();
             ActiveHit = null;
             _textCache.Clear();
+            _markIn = -1;
+            _autoGain = _doc is null ? 1 : AutoGainFor(_doc.Peaks);
             if (_doc is not null) ZoomAll(); else InvalidateVisual();
             UpdatePlayhead();
             SelectionChanged?.Invoke();
@@ -135,6 +140,32 @@ public sealed class TimelineView : FrameworkElement
     {
         get => _subFont;
         set { _subFont = Math.Clamp(value, 10, 30); _textCache.Clear(); InvalidateVisual(); }
+    }
+
+    /// <summary>Множитель, при котором самый громкий пик записи занимает почти всю высоту дорожки.</summary>
+    public static double AutoGainFor(PeakData peaks) => Math.Clamp(0.94 * 32767.0 / peaks.GlobalPeak, 1, 40);
+
+    /// <summary>Цвет внутреннего слоя волны (средняя громкость) — осветлённый основной цвет.</summary>
+    public static uint CoreColorFor(Color wave)
+    {
+        byte L(byte c) => (byte)(c + (255 - c) * 0.42);
+        return 0xFF000000u | ((uint)L(wave.R) << 16) | ((uint)L(wave.G) << 8) | L(wave.B);
+    }
+
+    /// <summary>Автоматическая высота волны: тихая запись растягивается на всю дорожку (только отображение).</summary>
+    public bool AutoHeight
+    {
+        get => _autoHeight;
+        set { _autoHeight = value; InvalidateVisual(); }
+    }
+
+    private double EffectiveGain => _gain * (_autoHeight ? _autoGain : 1);
+
+    /// <summary>Метка начала будущего выделения (−1 — нет).</summary>
+    public long MarkIn
+    {
+        get => _markIn;
+        set { _markIn = value; InvalidateVisual(); }
     }
 
     public double VerticalGain
@@ -276,6 +307,7 @@ public sealed class TimelineView : FrameworkElement
         var ac = Ui.Color("WaveAxis");
         _waveColor = 0xFF000000u | ((uint)wc.R << 16) | ((uint)wc.G << 8) | wc.B;
         _axisColor = 0xFF000000u | ((uint)ac.R << 16) | ((uint)ac.G << 8) | ac.B;
+        _coreColor = CoreColorFor(wc);
         _themeVersion++;
         _textCache.Clear();
         InvalidateVisual();
@@ -324,6 +356,18 @@ public sealed class TimelineView : FrameworkElement
                     dc.DrawLine(_selPen, new Point(Math.Round(x), RulerH - 5), new Point(Math.Round(x), h));
                     dc.DrawRectangle(_sel, null, new Rect(Math.Round(x) - 4, waveTop, 8, 12));
                 }
+            }
+        }
+        if (_markIn >= 0)
+        {
+            double mx = XOf(_markIn);
+            if (mx >= -2 && mx <= w + 2)
+            {
+                double x = Snap(mx);
+                dc.DrawLine(_selPen, new Point(x, RulerH - 5), new Point(x, h));
+                var ft = Ft("начало", 11, _bg, true);
+                dc.DrawRoundedRectangle(_sel, null, new Rect(x, waveTop + 2, ft.Width + 12, 18), 4, 4);
+                dc.DrawText(ft, new Point(x + 6, waveTop + 3));
             }
         }
         if (_drag == Drag.ZoomRect && _moved)
@@ -394,10 +438,10 @@ public sealed class TimelineView : FrameworkElement
             _px = new uint[pw * ph];
             _bmpKey = default;
         }
-        var key = ((EditState?)st, _scroll, _fpp, pw, ph, _gain, _themeVersion);
+        var key = ((EditState?)st, _scroll, _fpp, pw, ph, EffectiveGain, _themeVersion);
         if (!key.Equals(_bmpKey))
         {
-            WaveformRasterizer.Render(_px, pw, ph, st, _doc!.Pcm, _doc.Peaks, _scroll, _fpp / dpi.DpiScaleX, _waveColor, _axisColor, _gain);
+            WaveformRasterizer.Render(_px, pw, ph, st, _doc!.Pcm, _doc.Peaks, _scroll, _fpp / dpi.DpiScaleX, _waveColor, _axisColor, EffectiveGain, _coreColor);
             _bmp.WritePixels(new Int32Rect(0, 0, pw, ph), _px, pw * 4, 0);
             _bmpKey = key;
         }

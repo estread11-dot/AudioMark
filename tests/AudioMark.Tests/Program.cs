@@ -241,6 +241,27 @@ Section("7б. Субтитры, импортированные ПОСЛЕ мон
     Check(ReferenceEquals(doc.State, edited), "Импорт субтитров отменяется одним Ctrl+Z");
 }
 
+// ---------- 7в ----------
+Section("7в. ZIP-пакет: звук, текст, субтитры и описание в одном файле");
+{
+    var before = doc.State;
+    var zopt = new TextOptions { Txt = true, Zip = true };
+    var plan = FragmentSaver.Plan(doc.State, R, 2000L * R, 2030L * R, "Пакет", doc.Title, audioDir, textDir, enc, zopt, doc.SubtitleKind);
+    await FragmentSaver.SaveAsync(plan, doc.State, doc.Pcm, enc, null, null, default);
+    using (var zip = System.IO.Compression.ZipFile.OpenRead(plan.ZipPath!))
+    {
+        var names = zip.Entries.Select(e => e.Name).ToList();
+        Check(names.Count == 4 && names.Any(n => n.EndsWith(".m4a")) && names.Any(n => n.EndsWith(".txt")) && names.Any(n => n.EndsWith(".vtt")) && names.Contains("track.json"), "В пакете звук, TXT, VTT и track.json", string.Join(", ", names));
+        using var js = System.Text.Json.JsonDocument.Parse(new StreamReader(zip.GetEntry("track.json")!.Open()).ReadToEnd());
+        var root0 = js.RootElement;
+        Check(root0.GetProperty("title").GetString() == "Пакет" && root0.GetProperty("durationSec").GetDouble() == 30 && root0.GetProperty("cues").GetArrayLength() >= 5 &&
+              root0.GetProperty("sourceRanges").GetArrayLength() == 1 && root0.GetProperty("cues")[0].GetProperty("text").GetString()!.StartsWith("Реплика"), "track.json: название, длительность, исходный диапазон и реплики с таймкодами");
+    }
+    Check(plan.AllPaths.All(File.Exists) && ReferenceEquals(before, doc.State), "Пакет создан рядом с обычной парой файлов; лекция не изменена");
+    var pk = doc.Peaks;
+    Check(pk.Rms[0].Length == pk.Min[0].Length && pk.Rms[0].Max() > 1000 && Enumerable.Range(0, pk.Rms[0].Length).All(i => pk.Rms[0][i] <= Math.Max(Math.Abs((int)pk.Min[0][i]), Math.Abs((int)pk.Max[0][i])) + 1) && pk.GlobalPeak > 5000, "В кеше волны есть слой средней громкости (не превышает пик)");
+}
+
 // ---------- 8 ----------
 Section("8. Ошибка или отмена экспорта не приводит к потере фрагмента");
 {
@@ -359,7 +380,7 @@ if (perf)
         {
             double start = (st.Length - fpp * w) * k / 19.0;
             var t0 = Stopwatch.GetTimestamp();
-            WaveformRasterizer.Render(px, w, h, st, d.Pcm, d.Peaks, Math.Max(0, start), fpp, 0xFFD98A4A, 0xFF553322);
+            WaveformRasterizer.Render(px, w, h, st, d.Pcm, d.Peaks, Math.Max(0, start), fpp, 0xFFD98A4A, 0xFF553322, 3.0, 0xFFEEBB88);
             double ms = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
             worst = Math.Max(worst, ms);
             sum += ms;

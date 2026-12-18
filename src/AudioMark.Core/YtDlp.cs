@@ -84,13 +84,19 @@ public static partial class YtDlp
     private static string Exe => Tools.YtDlp ?? throw new FileNotFoundException(
         "Не найден yt-dlp.exe. Положите yt-dlp.exe в папку tools рядом с AudioMark.exe или установите yt-dlp так, чтобы он был доступен в PATH.");
 
+    /// <summary>Подсказка к типичным сетевым отказам YouTube.</summary>
+    private static string NetworkHint(string stderr) =>
+        stderr.Contains("429") || stderr.Contains("403") || stderr.Contains("Sign in to confirm", StringComparison.OrdinalIgnoreCase)
+            ? "\n\nВозможно, включён VPN: YouTube часто ограничивает адреса VPN-сервисов. Отключите VPN и повторите."
+            : "";
+
     public static bool IsAvailable => Tools.YtDlp is not null;
 
     public static async Task<YtInfo> FetchInfoAsync(string url, CancellationToken ct)
     {
         var r = await ProcessRunner.RunAsync(Exe, ["-J", "--no-playlist", "--no-warnings", "--encoding", "utf-8", url], ct, env: Env).ConfigureAwait(false);
         if (r.ExitCode != 0 || r.StdOut.Length == 0)
-            throw new InvalidOperationException("yt-dlp не смог получить сведения по ссылке:\n" + ProcessRunner.LastLines(r.StdErr, 4));
+            throw new InvalidOperationException("yt-dlp не смог получить сведения по ссылке:\n" + ProcessRunner.LastLines(r.StdErr, 4) + NetworkHint(r.StdErr));
         using var doc = JsonDocument.Parse(r.StdOut);
         var root = doc.RootElement;
         var info = new YtInfo
@@ -196,7 +202,7 @@ public static partial class YtDlp
         }
         bool limited = lastErr.Contains("429");
         string warning = "Субтитры получить не удалось" +
-            (limited ? ": YouTube временно ограничил запросы субтитров с вашего адреса (ошибка 429 «слишком много запросов»). Ограничение на стороне YouTube; обычно оно снимается через несколько часов." : ".") +
+            (limited ? ": YouTube отклонил запрос субтитров (ошибка 429 «слишком много запросов»).\n\nСамая частая причина — включённый VPN: YouTube ограничивает адреса VPN-сервисов. Отключите VPN (или смените сервер) и повторите. Если VPN не используется, подождите некоторое время." : ".") +
             "\n\nЗвук при этом доступен. Чтобы получить текст позже, выберите «Субтитры → Загрузить субтитры по ссылке…» — ссылка сохранена, звук заново не скачивается. " +
             "Готовый SRT/VTT можно подключить через «Субтитры → Импортировать субтитры SRT/VTT»." +
             (lastErr.Length > 0 ? "\n\nСообщение yt-dlp: " + lastErr : "");
@@ -232,7 +238,7 @@ public static partial class YtDlp
         }, env: Env).ConfigureAwait(false);
         var audio = FindAudio();
         if (audio is null)
-            throw new InvalidOperationException("Не удалось загрузить звук:\n" + ProcessRunner.LastLines(r.StdErr, 4));
+            throw new InvalidOperationException("Не удалось загрузить звук:\n" + ProcessRunner.LastLines(r.StdErr, 4) + NetworkHint(r.StdErr));
 
         try { await File.WriteAllTextAsync(Path.Combine(dir, stem + ".url.txt"), info.Url, ct).ConfigureAwait(false); } catch (IOException) { /* не критично */ }
 

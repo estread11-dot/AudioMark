@@ -67,6 +67,7 @@ public partial class MainWindow : Window
         BuildToolbar();
 
         Timeline.SubtitleFontSize = s.SubtitleFontSize;
+        Timeline.AutoHeight = s.AutoWaveHeight;
         CueText.FontSize = s.SubtitleFontSize + 2;
         Timeline.ViewChanged += SyncScrollBar;
         Timeline.SelectionChanged += OnSelectionChanged;
@@ -158,8 +159,10 @@ public partial class MainWindow : Window
         Add("paste", "Вставить", Paste, () => HasDoc() && _clipboard is not null, "paste", "Вставить звук и текст в позицию курсора", null, (Key.V, C));
         Add("delete", "Удалить со сдвигом", DeleteSelection, HasSel, "delete", "Удалить выделение со сдвигом (без буфера обмена)", null, (Key.Delete, N));
         Add("split", "Разделить у курсора", () => SplitAt(CurrentPos()), HasDoc, "split", "Разделить у курсора", null, (Key.I, C), (Key.S, N));
+        Add("markIn", "Метка начала", MarkIn, HasDoc, null, "Поставить метку начала участка (можно во время прослушивания)", null, (Key.Q, N));
+        Add("markOut", "Метка конца (выделить от метки начала)", MarkOut, HasDoc, null, "Поставить метку конца: участок между метками выделяется", null, (Key.W, N));
         Add("selectAll", "Выделить всё", () => Timeline.SetSelection(0, _doc!.State.Length), HasDoc, null, null, null, (Key.A, C));
-        Add("selectNone", "Снять выделение", () => Timeline.ClearSelection(), HasSel, null, null, null, (Key.D, C));
+        Add("selectNone", "Снять выделение и метку", () => { Timeline.MarkIn = -1; Timeline.ClearSelection(); }, () => HasDoc() && (Timeline.HasSelection || Timeline.MarkIn >= 0), null, null, null, (Key.D, C));
         Add("selectCue", "Выделить участок реплики под курсором", SelectCueRange, HasCues, null, null, null, (Key.R, N));
         Add("editCue", "Изменить реплику…", () => { if (CueAtCursor() is { } c) EditCue(c); }, () => HasDoc() && CueAtCursor() is not null, "edit", null, null, (Key.F2, N));
         Add("editText", "Редактор текста участка…", EditText, HasCues, "subs", "Редактор текста: реплики выделения (или трека) списком — прослушать и исправить", null, (Key.F4, N));
@@ -182,6 +185,7 @@ public partial class MainWindow : Window
         Add("zoomOut", "Отдалить", () => Timeline.ZoomCentered(1 / 1.6), HasDoc, "zoomout", "Отдалить (также Ctrl+колёсико)", null, (Key.OemMinus, C), (Key.Subtract, C));
         Add("zoomSel", "Приблизить выделение", () => Timeline.ZoomToRange(Timeline.SelStart, Timeline.SelEnd), HasSel, "fitsel", "Показать выделенный участок целиком", null, (Key.E, C));
         Add("zoomAll", "Показать всю лекцию", () => Timeline.ZoomAll(), HasDoc, "fitall", "Показать всю лекцию", null, (Key.D0, C), (Key.NumPad0, C));
+        Add("waveAuto", "Автоматическая высота волны", () => { Timeline.AutoHeight = !Timeline.AutoHeight; App.Settings.AutoWaveHeight = Timeline.AutoHeight; Timeline.VerticalGain = 1; }, null, null, null, () => Timeline.AutoHeight);
         Add("waveUp", "Увеличить волну по вертикали", () => Timeline.VerticalGain *= 1.4, HasDoc, null, null, null, (Key.Up, C));
         Add("waveDown", "Уменьшить волну по вертикали", () => Timeline.VerticalGain /= 1.4, HasDoc, null, null, null, (Key.Down, C));
         Add("fontUp", "Крупнее текст субтитров", () => SetSubFont(App.Settings.SubtitleFontSize + 1), null, null, null, null, (Key.OemPlus, CS), (Key.Add, CS));
@@ -232,10 +236,10 @@ public partial class MainWindow : Window
         (string, string[])[] menus =
         [
             ("_Файл", ["open", "openUrl", "importSubs", "-", "save", "saveAs", "-", "saveFragment", "cutSave", "export", "-", "#recent", "-", "close", "exit"]),
-            ("_Правка", ["undo", "redo", "-", "cut", "copy", "paste", "delete", "split", "-", "selectAll", "selectNone", "selectCue", "goto", "-", "find", "findNext", "findPrev"]),
+            ("_Правка", ["undo", "redo", "-", "cut", "copy", "paste", "delete", "split", "-", "markIn", "markOut", "selectAll", "selectNone", "selectCue", "goto", "-", "find", "findNext", "findPrev"]),
             ("_Субтитры", ["editText", "editCue", "addCue", "-", "nextReview", "prevReview", "-", "importSubs2", "fetchSubs", "offset", "-", "fontUp", "fontDown"]),
             ("_Треки", ["marker", "removeMarker", "renameTrack", "selectTrack", "-", "playTrackStart", "playTrackEnd", "prevTrack", "nextTrack", "-", "tracksPanel"]),
-            ("_Вид", ["toolSelect", "toolScissors", "toolZoom", "-", "zoomIn", "zoomOut", "zoomSel", "zoomAll", "-", "waveUp", "waveDown", "-", "tracksPanel", "-", "themeCoffee", "themeSpruce", "themeMidnight", "themeClaude", "themePaper"]),
+            ("_Вид", ["toolSelect", "toolScissors", "toolZoom", "-", "zoomIn", "zoomOut", "zoomSel", "zoomAll", "-", "waveAuto", "waveUp", "waveDown", "-", "tracksPanel", "-", "themeCoffee", "themeSpruce", "themeMidnight", "themeClaude", "themePaper"]),
             ("В_оспроизведение", ["play", "playSel", "stop", "loop", "-", "home", "end", "back1", "fwd1", "back5", "fwd5", "prevCue", "nextCue"]),
             ("_Звук", ["effects"]),
             ("_Справка", ["help", "journal", "clearCache", "-", "about"]),

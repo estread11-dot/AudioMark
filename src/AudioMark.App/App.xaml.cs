@@ -81,6 +81,7 @@ public sealed class AppSettings
     public TextOptions Text { get; set; } = new();
     public double Volume { get; set; } = 1.0;
     public bool ShowTracksPanel { get; set; }
+    public bool AutoWaveHeight { get; set; } = true;
     public List<string> Recent { get; set; } = new();
     public double WindowWidth { get; set; } = 1500;
     public double WindowHeight { get; set; } = 900;

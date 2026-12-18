@@ -102,13 +102,17 @@ public sealed class PeakData
 
     public short[][] Min { get; }
     public short[][] Max { get; }
+    /// <summary>Средняя громкость (RMS) каждой ячейки — внутренний слой волны.</summary>
+    public short[][] Rms { get; }
 
-    public PeakData(short[] baseMin, short[] baseMax)
+    public PeakData(short[] baseMin, short[] baseMax, short[] baseRms)
     {
         Min = new short[LevelCount][];
         Max = new short[LevelCount][];
+        Rms = new short[LevelCount][];
         Min[0] = baseMin;
         Max[0] = baseMax;
+        Rms[0] = baseRms;
         for (int l = 1; l < LevelCount; l++)
         {
             int n = (Min[l - 1].Length + LevelFactor - 1) / LevelFactor;
@@ -116,6 +120,8 @@ public sealed class PeakData
             var mx = new short[n];
             var pm = Min[l - 1];
             var px = Max[l - 1];
+            var pr = Rms[l - 1];
+            var rm = new short[n];
             for (int i = 0; i < n; i++)
             {
                 short a = short.MaxValue, b = short.MinValue;
@@ -127,9 +133,13 @@ public sealed class PeakData
                 }
                 mn[i] = a;
                 mx[i] = b;
+                double sq = 0;
+                for (int j = i * LevelFactor; j < end; j++) sq += (double)pr[j] * pr[j];
+                rm[i] = (short)Math.Sqrt(sq / Math.Max(1, end - i * LevelFactor));
             }
             Min[l] = mn;
             Max[l] = mx;
+            Rms[l] = rm;
         }
     }
 
@@ -162,14 +172,37 @@ public sealed class PeakData
         }
     }
 
+    /// <summary>Накопление суммы квадратов RMS на участке (для внутреннего слоя волны).</summary>
+    public void AccumulateRms(int level, long from, long to, ref double sumSq, ref int count)
+    {
+        long bin = BinSize(level);
+        var r = Rms[level];
+        long i0 = from / bin, i1 = Math.Min(r.Length - 1, (to - 1) / bin);
+        for (long i = i0; i <= i1; i++) { sumSq += (double)r[i] * r[i]; count++; }
+    }
+
+    /// <summary>Наибольшая амплитуда всей записи (0..32767) — для автоматической высоты волны.</summary>
+    public int GlobalPeak
+    {
+        get
+        {
+            int p = 1;
+            var mn = Min[LevelCount - 1];
+            var mx = Max[LevelCount - 1];
+            for (int i = 0; i < mn.Length; i++) p = Math.Max(p, Math.Max(Math.Abs((int)mn[i]), Math.Abs((int)mx[i])));
+            return p;
+        }
+    }
+
     public void Save(string path)
     {
         using var fs = File.Create(path);
         using var bw = new BinaryWriter(fs);
-        bw.Write(0x314B5041); // "APK1"
+        bw.Write(0x324B5041); // "APK2"
         bw.Write(Min[0].Length);
         bw.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(Min[0].AsSpan()));
         bw.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(Max[0].AsSpan()));
+        bw.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(Rms[0].AsSpan()));
     }
 
     public static PeakData? Load(string path)
@@ -178,13 +211,15 @@ public sealed class PeakData
         {
             using var fs = File.OpenRead(path);
             using var br = new BinaryReader(fs);
-            if (br.ReadInt32() != 0x314B5041) return null;
+            if (br.ReadInt32() != 0x324B5041) return null; // кеш старого формата строится заново
             int n = br.ReadInt32();
             var mn = new short[n];
             var mx = new short[n];
             fs.ReadExactly(System.Runtime.InteropServices.MemoryMarshal.AsBytes(mn.AsSpan()));
             fs.ReadExactly(System.Runtime.InteropServices.MemoryMarshal.AsBytes(mx.AsSpan()));
-            return new PeakData(mn, mx);
+            var rm = new short[n];
+            fs.ReadExactly(System.Runtime.InteropServices.MemoryMarshal.AsBytes(rm.AsSpan()));
+            return new PeakData(mn, mx, rm);
         }
         catch { return null; }
     }
@@ -368,6 +403,8 @@ public static class AudioCache
 
         var mins = new List<short>(1 << 20);
         var maxs = new List<short>(1 << 20);
+        var rmss = new List<short>(1 << 20);
+        double sumSq = 0;
         long totalBytes = 0;
         double expectedBytes = Math.Max(1, info.Duration * info.SampleRate * blockAlign);
         var tmpPcm = pcmPath + ".part";
@@ -390,7 +427,7 @@ public static class AudioCache
                     totalBytes += n;
                     int avail = carry + n;
                     int frames = avail / blockAlign;
-                    Accumulate(buf, frames, channels, isFloat, mins, maxs, ref curMin, ref curMax, ref inBin);
+                    Accumulate(buf, frames, channels, isFloat, mins, maxs, rmss, ref curMin, ref curMax, ref inBin, ref sumSq);
                     carry = avail - frames * blockAlign;
                     if (carry > 0) Buffer.BlockCopy(buf, frames * blockAlign, buf, 0, carry);
                     if (sw.ElapsedMilliseconds - lastReport > 100)
@@ -399,7 +436,7 @@ public static class AudioCache
                         progress?.Report(new OpProgress(Math.Min(0.99, totalBytes / expectedBytes), "Декодирование и построение волны"));
                     }
                 }
-                if (inBin > 0) { mins.Add(curMin); maxs.Add(curMax); }
+                if (inBin > 0) { mins.Add(curMin); maxs.Add(curMax); rmss.Add((short)Math.Sqrt(sumSq / (inBin * channels))); }
             }
             await proc.WaitForExitAsync(ct).ConfigureAwait(false);
         }
@@ -421,7 +458,7 @@ public static class AudioCache
             throw new InvalidDataException("Звуковая дорожка пуста.");
         }
         File.Move(tmpPcm, pcmPath, true);
-        var peakData = new PeakData(mins.ToArray(), maxs.ToArray());
+        var peakData = new PeakData(mins.ToArray(), maxs.ToArray(), rmss.ToArray());
         peakData.Save(peakPath);
         info.Duration = (double)framesTotal / info.SampleRate;
         var fi = new FileInfo(sourcePath);
@@ -438,7 +475,7 @@ public static class AudioCache
     }
 
     private static unsafe void Accumulate(byte[] buf, int frames, int channels, bool isFloat,
-        List<short> mins, List<short> maxs, ref short curMin, ref short curMax, ref int inBin)
+        List<short> mins, List<short> maxs, List<short> rmss, ref short curMin, ref short curMax, ref int inBin, ref double sumSq)
     {
         fixed (byte* pb = buf)
         {
@@ -452,11 +489,14 @@ public static class AudioCache
                     short v = isFloat ? (short)(Math.Clamp(pf[idx], -1f, 1f) * 32767) : ps[idx];
                     if (v < curMin) curMin = v;
                     if (v > curMax) curMax = v;
+                    sumSq += (double)v * v;
                 }
                 if (++inBin == PeakData.BaseBin)
                 {
                     mins.Add(curMin);
                     maxs.Add(curMax);
+                    rmss.Add((short)Math.Sqrt(sumSq / (PeakData.BaseBin * channels)));
+                    sumSq = 0;
                     curMin = short.MaxValue;
                     curMax = short.MinValue;
                     inBin = 0;

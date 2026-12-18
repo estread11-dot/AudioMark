@@ -10,7 +10,7 @@ public static class WaveformRasterizer
     /// <param name="startFrame">Позиция монтажной шкалы у левого края.</param>
     /// <param name="framesPerPixel">Кадров на один пиксель буфера.</param>
     public static void Render(uint[] px, int w, int h, EditState state, PcmSource pcm, PeakData peaks,
-        double startFrame, double framesPerPixel, uint waveColor, uint centerColor, double verticalGain = 1.0)
+        double startFrame, double framesPerPixel, uint waveColor, uint centerColor, double verticalGain = 1.0, uint coreColor = 0)
     {
         Array.Clear(px, 0, w * h);
         if (w <= 0 || h <= 0) return;
@@ -32,6 +32,8 @@ public static class WaveformRasterizer
             if (f1 > length) f1 = length;
 
             short mn = short.MaxValue, mx = short.MinValue;
+            double rmsSq = 0;
+            int rmsN = 0;
             if (seg < 0 || state.SegmentOffset(seg) > f0 || state.SegmentOffset(seg) + state.Segments[seg].Length <= f0)
                 seg = state.FindSegment(f0);
             for (int i = seg; i >= 0 && i < state.Segments.Length; i++)
@@ -42,7 +44,11 @@ public static class WaveformRasterizer
                 long a = Math.Max(f0, off) - off + s.SrcStart;
                 long b = Math.Min(f1, off + s.Length) - off + s.SrcStart;
                 if (b <= a) continue;
-                if (level >= 0) peaks.Query(level, a, b, ref mn, ref mx);
+                if (level >= 0)
+                {
+                    peaks.Query(level, a, b, ref mn, ref mx);
+                    if (coreColor != 0) peaks.AccumulateRms(level, a, b, ref rmsSq, ref rmsN);
+                }
                 else pcm.MinMax(a, b, ref mn, ref mx);
             }
             if (mn > mx) { prevTop = int.MinValue; continue; }
@@ -60,6 +66,13 @@ public static class WaveformRasterizer
             if (top < 0) top = 0;
             if (bot > h - 1) bot = h - 1;
             for (int y = top, idx = top * w + x; y <= bot; y++, idx += w) px[idx] = waveColor;
+            if (rmsN > 0)
+            {
+                // внутренний слой: средняя громкость (как в Audacity)
+                int r = (int)Math.Round(Math.Sqrt(rmsSq / rmsN) * scale);
+                int ct = Math.Max(top, mid - r), cb = Math.Min(bot, mid + r);
+                for (int y = ct, idx = ct * w + x; y <= cb; y++, idx += w) px[idx] = coreColor;
+            }
         }
 
         // осевая линия
