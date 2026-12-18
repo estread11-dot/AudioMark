@@ -1,0 +1,32 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- Светлая тема «Крем и терракота» (в духе Claude) -->
+    <SolidColorBrush x:Key="Bg" Color="#FAF9F5"/>
+    <SolidColorBrush x:Key="Panel" Color="#F0EEE6"/>
+    <SolidColorBrush x:Key="PanelAlt" Color="#E8E5DA"/>
+    <SolidColorBrush x:Key="InputBg" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="Border" Color="#D9D5C8"/>
+    <SolidColorBrush x:Key="Hover" Color="#E3DFD2"/>
+    <SolidColorBrush x:Key="Pressed" Color="#D6D1C2"/>
+    <SolidColorBrush x:Key="Text" Color="#1F1E1D"/>
+    <SolidColorBrush x:Key="TextDim" Color="#6B6860"/>
+    <SolidColorBrush x:Key="Accent" Color="#D97757"/>
+    <SolidColorBrush x:Key="AccentHover" Color="#C6613F"/>
+    <SolidColorBrush x:Key="AccentText" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="Wave" Color="#D97757"/>
+    <SolidColorBrush x:Key="WaveAxis" Color="#E3DCCB"/>
+    <SolidColorBrush x:Key="WaveBg" Color="#FDFCF9"/>
+    <SolidColorBrush x:Key="LaneBg" Color="#F4F2EA"/>
+    <SolidColorBrush x:Key="Selection" Color="#0E8F86"/>
+    <SolidColorBrush x:Key="SelectionFill" Color="#2E0E8F86"/>
+    <SolidColorBrush x:Key="CursorLine" Color="#1F1E1D"/>
+    <SolidColorBrush x:Key="Playhead" Color="#B8482A"/>
+    <SolidColorBrush x:Key="CueBg" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="CueBorder" Color="#CFCABB"/>
+    <SolidColorBrush x:Key="CueCurrent" Color="#FBE9DF"/>
+    <SolidColorBrush x:Key="CueSelected" Color="#D5EFEC"/>
+    <SolidColorBrush x:Key="Review" Color="#C8331B"/>
+    <SolidColorBrush x:Key="MarkerBrush" Color="#9A5B13"/>
+    <SolidColorBrush x:Key="SearchHit" Color="#B07A00"/>
+    <SolidColorBrush x:Key="SplitLine" Color="#B9B3A2"/>
+</ResourceDictionary>

@@ -1,0 +1,387 @@
+// Автотесты ядра AudioMark на синтетических материалах (личные записи не используются).
+// Запуск: dotnet run -c Release --project tests/AudioMark.Tests [-- --perf]
+using System.Diagnostics;
+using System.Text;
+using AudioMark.Core;
+
+Console.OutputEncoding = Encoding.UTF8;
+bool perf = args.Contains("--perf");
+string root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+string data = Path.Combine(root, "tests", "data");
+string outDir = Path.Combine(data, "out");
+Directory.CreateDirectory(data);
+if (Directory.Exists(outDir)) Directory.Delete(outDir, true);
+Directory.CreateDirectory(outDir);
+AudioCache.Root = Path.Combine(data, "cache");
+
+int ytArg = Array.IndexOf(args, "--yt");
+if (ytArg >= 0)
+{
+    // Проверка получения сведений по ссылке (только метаданные, без скачивания).
+    var yi = await YtDlp.FetchInfoAsync(args[ytArg + 1], default);
+    Console.WriteLine($"{yi.Title} · {yi.Uploader} · {TimeFmt.Hms(yi.Duration)}");
+    foreach (var f in yi.AudioFormats.Take(6)) Console.WriteLine("  " + f);
+    Console.WriteLine($"  авторские: {yi.AuthorSubLang ?? "нет"}; автоматические: {yi.AutoSubLang ?? "нет"}; перевод: {yi.AutoIsTranslation}");
+    Console.WriteLine("  " + yi.SubtitleSummary);
+    return 0;
+}
+
+int passed = 0, failed = 0;
+void Check(bool cond, string name, string? detail = null)
+{
+    if (cond) { passed++; Console.WriteLine($"  [OK]   {name}"); }
+    else { failed++; Console.WriteLine($"  [FAIL] {name}{(detail is null ? "" : " — " + detail)}"); }
+}
+void Section(string s) => Console.WriteLine("\n== " + s);
+
+async Task Gen(string path, string lavfi, string codecArgs)
+{
+    if (File.Exists(path)) return;
+    Console.WriteLine("  генерация " + Path.GetFileName(path) + " …");
+    var a = new List<string> { "-y", "-v", "error", "-f", "lavfi", "-i", lavfi };
+    a.AddRange(codecArgs.Split(' '));
+    a.Add(path);
+    var r = await ProcessRunner.RunAsync(Tools.Ffmpeg, a, default);
+    if (r.ExitCode != 0) throw new Exception("ffmpeg: " + r.StdErr);
+}
+
+string Speechy(int seconds, int rate) =>
+    $"aevalsrc='0.45*sin(2*PI*(150+40*sin(2*PI*t/7))*t)*(0.55+0.45*sin(2*PI*0.4*t))*gt(sin(2*PI*t/11)\\,-0.6)':s={rate}:d={seconds}";
+
+void WriteSrt(string path, int seconds, int step = 5)
+{
+    if (File.Exists(path)) return;
+    var sb = new StringBuilder();
+    int n = 1;
+    for (int t = 0; t + step <= seconds; t += step, n++)
+    {
+        sb.Append(n).Append('\n');
+        sb.Append(TimeFmt.HmsMs(t, ',')).Append(" --> ").Append(TimeFmt.HmsMs(t + step - 0.5, ',')).Append('\n');
+        sb.Append($"Реплика {n}: лектор говорит о теме номер {n}, время {TimeFmt.Hms(t)}").Append("\n\n");
+    }
+    File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+}
+
+// ---------- материалы ----------
+Section("Тестовые материалы");
+string lecture = Path.Combine(data, "Тестовая лекция.m4a");
+await Gen(lecture, Speechy(3540, 44100), "-ac 1 -c:a aac -b:a 64k");
+WriteSrt(Path.ChangeExtension(lecture, ".srt"), 3540);
+string pauseFile = Path.Combine(data, "Пауза.wav");
+await Gen(pauseFile, Speechy(300, 22050) + ",volume=enable='between(t,60,200)':volume=0", "-ac 1 -c:a pcm_s16le");
+Console.WriteLine("  ffmpeg: " + Tools.Ffmpeg);
+
+// ---------- разбор субтитров ----------
+Section("Разбор SRT/VTT");
+{
+    var srt = SubtitleParser.Parse("1\r\n00:00:01,000 --> 00:00:03,500\r\nПривет, <i>мир</i>\r\nвторая строка\r\n\r\n2\r\n00:01:00,000 --> 00:01:02,000\r\nДалее\r\n");
+    Check(srt.Count == 2 && srt[0].Text == "Привет, мир вторая строка" && Math.Abs(srt[0].End - 3.5) < 1e-9 && srt[1].Start == 60, "SRT: время и текст");
+    var vtt = SubtitleParser.Parse("WEBVTT\nKind: captions\nLanguage: ru\n\n00:00:00.160 --> 00:00:02.389 align:start position:0%\n \nдобрый<00:00:00.480><c> день</c><00:00:01.000><c> коллеги</c>\n\n00:00:02.389 --> 00:00:02.399 align:start position:0%\nдобрый день коллеги\n \n\n00:00:02.399 --> 00:00:05.000 align:start position:0%\nдобрый день коллеги\nсегодня<00:00:03.000><c> поговорим</c>\n\n");
+    Check(vtt.Count == 2 && vtt[0].Text == "добрый день коллеги" && vtt[1].Text == "сегодня поговорим", "VTT: бегущие автосубтитры YouTube без повторов",
+        string.Join(" | ", vtt.Select(v => v.Text)));
+    Check(TimeFmt.TryParse("47:11", out var t1) && t1 == 2831 && TimeFmt.TryParse("00:48:25", out var t2) && t2 == 2905, "Разбор времени 47:11 и 00:48:25");
+}
+
+// ---------- импорт ----------
+Section("Импорт M4A + одноимённый SRT");
+var sw = Stopwatch.StartNew();
+var doc = await Document.ImportAsync(lecture, null, SubtitleKind.None, null, default);
+Console.WriteLine($"  импорт 59-мин M4A: {sw.ElapsedMilliseconds} мс; {doc.Audio.Info.Describe()}; {TimeFmt.Hms(doc.Pcm.Duration)}");
+int R = doc.SampleRate;
+Check(Math.Abs(doc.Pcm.Duration - 3540) < 0.1, "Длительность импортированного звука ≈ 59:00", doc.Pcm.Duration.ToString("0.000"));
+Check(doc.State.Cues.Length == 708 && doc.SubtitleKind == SubtitleKind.Manual, "Субтитры найдены автоматически рядом с аудио", doc.State.Cues.Length.ToString());
+Check(doc.Peaks.Min[0].Length == (doc.Pcm.Frames + 255) / 256, "Пирамида пиков построена");
+var original = doc.State;
+
+// ---------- 1 ----------
+Section("1. Удаление 10 секунд сдвигает последующие субтитры ровно на 10 секунд");
+{
+    long a = 100L * R, b = 110L * R;
+    var before = doc.State;
+    doc.Apply(EditEngine.Delete(doc.State, a, b), "Удаление");
+    var after = doc.State;
+    Check(after.Length == before.Length - 10L * R, "Звук стал короче ровно на 10 с");
+    bool ok = true;
+    foreach (var c in before.Cues.Where(c => c.Start >= b))
+    {
+        var n = after.Cues.FirstOrDefault(x => x.Id == c.Id);
+        if (n is null || n.Start != c.Start - 10L * R || n.End != c.End - 10L * R || n.Text != c.Text) { ok = false; break; }
+    }
+    Check(ok, "Все последующие реплики сдвинуты ровно на 10 с (с точностью до отсчёта)");
+    Check(before.Cues.Where(c => c.End <= a).All(c => after.Cues.Contains(c)), "Предыдущие реплики не изменились");
+    Check(!after.Cues.Any(c => c.Text.StartsWith("Реплика 21:") || c.Text.StartsWith("Реплика 22:")), "Текст вырезанного участка удалён");
+    Check(after.TimelineToSource(a) == b, "Звук после разреза продолжается с 110-й секунды оригинала");
+
+    // ---------- 4 ----------
+    Section("4. Ctrl+Z восстанавливает обе дорожки");
+    doc.Undo();
+    Check(ReferenceEquals(doc.State, before) && doc.State.Length == before.Length && doc.State.Cues.SequenceEqual(before.Cues), "Одна отмена вернула и звук, и текст");
+    doc.Redo();
+    Check(ReferenceEquals(doc.State, after), "Повтор возвращает правку");
+    doc.Undo();
+}
+
+// ---------- 2 ----------
+Section("2. Копирование и вставка переносят звук и текст вместе");
+{
+    long a = 200L * R, b = 215L * R, pos = 1000L * R;
+    var clip = EditEngine.Extract(doc.State, a, b);
+    Check(clip.Length == 15L * R && clip.Cues.Length == 3 && clip.Segments.Length == 1 && clip.Segments[0].SrcStart == a, "Клип содержит 15 с звука и 3 реплики");
+    var before = doc.State;
+    doc.Apply(EditEngine.Insert(doc.State, pos, clip), "Вставка");
+    var st = doc.State;
+    Check(st.Length == before.Length + 15L * R, "Длина увеличилась на 15 с");
+    var pasted = st.CuesOverlapping(pos, pos + 15L * R).ToList();
+    Check(pasted.Count == 3 && pasted[0].Start == pos && pasted[0].Text.StartsWith("Реплика 41:") && pasted[2].Text.StartsWith("Реплика 43:"), "Текст вставлен с пересчитанными таймкодами");
+    Check(st.TimelineToSource(pos) == a && st.TimelineToSource(pos + 15L * R - 1) == b - 1 && st.TimelineToSource(pos + 15L * R) == pos, "Вставленный звук ссылается на тот же участок оригинала");
+    var later = before.Cues.First(c => c.Start >= pos);
+    Check(st.Cues.First(c => c.Id == later.Id).Start == later.Start + 15L * R, "Последующие реплики сдвинуты на длину вставки");
+    var buf1 = new byte[R * doc.Pcm.BytesPerFrame];
+    var buf2 = new byte[buf1.Length];
+    doc.Pcm.CopyRaw(a, R, buf1);
+    doc.Pcm.CopyRaw(st.TimelineToSource(pos), R, buf2);
+    Check(buf1.AsSpan().SequenceEqual(buf2), "Отсчёты вставленного звука идентичны скопированным");
+    doc.Undo();
+}
+
+// ---------- 3 ----------
+Section("3. Разрез внутри реплики помечает её для ручной корректировки");
+{
+    long mid = 302L * R; // реплика 61: 300.0–304.5
+    var st = EditEngine.Split(doc.State, mid);
+    var parts = st.CuesOverlapping(300L * R, 305L * R).ToList();
+    Check(parts.Count == 2 && parts.All(p => p.NeedsReview) && parts[0].End == mid && parts[1].Start == mid && parts[0].Text == parts[1].Text, "Ножницы: две части, обе помечены, текст не выдуман");
+    var st2 = EditEngine.Delete(doc.State, 302L * R, 307L * R); // 61 обрезана справа, 62 (305–309.5) обрезана слева
+    var c61 = st2.Cues.First(c => c.Text.StartsWith("Реплика 61:"));
+    var c62 = st2.Cues.First(c => c.Text.StartsWith("Реплика 62:"));
+    Check(c61.NeedsReview && c61.End == 302L * R && c62.NeedsReview && c62.Start == 302L * R, "Вырезание: граничные реплики помечены и обрезаны по времени");
+    var st3 = EditEngine.UpdateCue(st2, c61.Id, c61.Start, c61.End, "Исправленный текст", false);
+    var fixedCue = st3.Cues.First(c => c.Id == c61.Id);
+    Check(fixedCue.Text == "Исправленный текст" && !fixedCue.NeedsReview, "Текст и пометку можно исправить вручную");
+    Check(!doc.State.Cues.Any(c => c.NeedsReview), "Исходное состояние не затронуто (неразрушающий монтаж)");
+}
+
+// ---------- 5 ----------
+Section("5. Длинная пауза не создаёт автоматически новый трек");
+{
+    using var pd = await Document.ImportAsync(pauseFile, null, SubtitleKind.None, null, default);
+    Check(pd.State.Markers.Length == 0 && pd.State.GetTracks().Count == 1 && pd.State.Segments.Length == 1, "140 с тишины: один трек, ни одной границы");
+    Check(pd.SubtitleKind == SubtitleKind.None && pd.State.Cues.Length == 0, "Нет субтитров — редактирование звука не блокируется, текст не выдумывается");
+    var s = EditEngine.AddMarker(pd.State, 100L * pd.SampleRate, "Вторая часть");
+    Check(s.GetTracks().Count == 2 && s.Length == pd.State.Length && s.Segments.SequenceEqual(pd.State.Segments), "Ручная граница создаёт трек и ничего не удаляет");
+    var id = s.Markers[0].Id;
+    s = EditEngine.MoveMarker(s, id, 120L * pd.SampleRate);
+    s = EditEngine.RenameTrack(s, id, "Ответы");
+    Check(s.Markers[0].Pos == 120L * pd.SampleRate && s.GetTracks()[1].Name == "Ответы", "Границу можно переместить и переименовать");
+    Check(EditEngine.RemoveMarker(s, id).GetTracks().Count == 1, "Границу можно удалить");
+}
+
+var enc = new EncodeSettings();
+var txt = new TextOptions { Txt = true, Srt = true, Vtt = true };
+string audioDir = Path.Combine(outDir, "Аудио"), textDir = Path.Combine(outDir, "Текст");
+
+// ---------- 6 ----------
+Section("6. Фрагмент 00:47:11–00:48:25: 74 секунды, одинаковые имена, текст");
+{
+    long a = 2831L * R, b = 2905L * R;
+    var plan = FragmentSaver.Plan(doc.State, R, a, b, "Вопросы слушателей", doc.Title, audioDir, textDir, enc, txt, doc.SubtitleKind);
+    Check(Path.GetFileName(plan.AudioPath) == "Вопросы слушателей [00-47-11–00-48-25].m4a", "Имя аудио", Path.GetFileName(plan.AudioPath));
+    Check(Path.GetFileName(plan.TextFiles[0].Path) == "Вопросы слушателей [00-47-11–00-48-25].txt", "Имя текста");
+    Check(!plan.AllPaths.Any(p => Path.GetFileName(p).Contains(':')), "В именах нет двоеточий");
+    var before = doc.State;
+    await FragmentSaver.SaveAsync(plan, doc.State, doc.Pcm, enc, null, null, default);
+    Check(ReferenceEquals(before, doc.State), "«Сохранить фрагмент» не изменяет лекцию");
+    var info = await MediaInfo.ProbeAsync(plan.AudioPath);
+    Check(Math.Abs(info.Duration - 74) < 0.06 && info.Codec == "aac" && info.Channels == 1, "Аудио: AAC моно, длительность 74 с", info.Duration.ToString("0.000"));
+    Check(info.BitRate is > 30000 and < 80000, $"Предустановка моно: цель 64 кбит/с, фактически {info.BitRate / 1000} кбит/с (синтетический сигнал сжимается сильнее речи)");
+    var content = File.ReadAllText(plan.TextFiles[0].Path);
+    Check(content.Contains("Исходная лекция: Тестовая лекция") && content.Contains("Фрагмент: Вопросы слушателей") &&
+          content.Contains("Исходный диапазон: 00:47:11–00:48:25") && content.Contains("Длительность: 00:01:14"), "TXT: заголовок с названием, диапазоном и длительностью");
+    Check(content.Contains("Реплика 568:") && content.Contains("Реплика 581:") && !content.Contains("Реплика 566:") && !content.Contains("Реплика 582:"), "TXT: текст именно выбранного участка");
+    var srtCues = SubtitleParser.ParseFile(plan.TextFiles[1].Path);
+    Check(srtCues.Count > 10 && srtCues[0].Start < 5 && srtCues[^1].End <= 74.001, "SRT фрагмента: отсчёт от начала фрагмента");
+    var tagProbe = await ProcessRunner.RunAsync(Tools.Ffprobe, ["-v", "error", "-show_entries", "format_tags", "-of", "default=nw=1", plan.AudioPath], default);
+    Check(tagProbe.StdOut.Contains("Вопросы слушателей") && tagProbe.StdOut.Contains("00:47:11"), "Аудиотеги: название и исходный диапазон");
+    Check(plan.ExistingFiles().Count == 4, "Существующие файлы обнаруживаются (для запроса на перезапись)");
+}
+
+// ---------- 7 ----------
+Section("7. После других монтажных операций исходные таймкоды остаются достоверными");
+{
+    doc.Apply(EditEngine.Delete(doc.State, 300L * R, 900L * R), "Удаление 10 минут");   // 05:00–15:00
+    doc.Apply(EditEngine.Delete(doc.State, 60L * R, 90L * R), "Удаление 30 секунд");     // ещё −30 с
+    long shift = 630L * R;
+    var plan = FragmentSaver.Plan(doc.State, R, 2831L * R - shift, 2905L * R - shift, "Вопросы слушателей", doc.Title, audioDir, textDir, enc, txt, doc.SubtitleKind);
+    Check(Path.GetFileName(plan.AudioPath) == "Вопросы слушателей [00-47-11–00-48-25].m4a", "Тот же материал на новой позиции даёт ОРИГИНАЛЬНЫЙ диапазон", Path.GetFileName(plan.AudioPath));
+    Check(plan.TextFiles[0].Content.Contains("Реплика 568:"), "Текст соответствует оригинальному участку");
+
+    // составной фрагмент: захватывает разрез 05:00|15:00
+    long cut = 300L * R - 30L * R; // позиция стыка на монтажной шкале
+    var plan2 = FragmentSaver.Plan(doc.State, R, cut - 20L * R, cut + 40L * R, "Составной", doc.Title, audioDir, textDir, enc, txt, doc.SubtitleKind);
+    var t = plan2.TextFiles[0].Content;
+    Check(t.Contains("несмежных участков") && t.Contains("00:04:40–00:05:00") && t.Contains("00:15:00–00:15:40") && t.Contains("Длительность: 00:01:00"),
+        "Составной фрагмент: перечислены реальные диапазоны, а не один непрерывный");
+    Check(Path.GetFileName(plan2.AudioPath).Contains("2 уч."), "Имя составного фрагмента помечено числом участков", Path.GetFileName(plan2.AudioPath));
+}
+
+// ---------- 8 ----------
+Section("8. Ошибка или отмена экспорта не приводит к потере фрагмента");
+{
+    var before = doc.State;
+    string blocker = Path.Combine(outDir, "Занято");
+    File.WriteAllText(blocker, "x"); // файл на месте папки «Текст» — запись текста невозможна
+    var plan = FragmentSaver.Plan(doc.State, R, 1000L * R, 1060L * R, "Сбой", doc.Title, audioDir, blocker, enc, txt, doc.SubtitleKind);
+    string? msg = null;
+    try { await doc.CutAndSaveAsync(plan, enc, null, null, default); } catch (ExportException ex) { msg = ex.Message; }
+    Check(msg is not null, "Ошибка записи текста сообщается", msg);
+    Check(ReferenceEquals(doc.State, before), "Проект не изменён: фрагмент не вырезан");
+    Check(!File.Exists(plan.AudioPath) && !File.Exists(plan.AudioPath + ".part"), "Неполная пара не оставлена: аудио удалено");
+
+    using var cts = new CancellationTokenSource();
+    var plan2 = FragmentSaver.Plan(doc.State, R, 0, doc.State.Length, "Отмена", doc.Title, audioDir, textDir, enc, txt, doc.SubtitleKind);
+    bool cancelled = false;
+    var prog = new SyncProgress(v => { if (v > 0.2) cts.Cancel(); });
+    try { await doc.CutAndSaveAsync(plan2, enc, null, prog, cts.Token); } catch (OperationCanceledException) { cancelled = true; }
+    Check(cancelled && ReferenceEquals(doc.State, before), "Отмена: проект не изменён");
+    Check(!plan2.AllPaths.Any(File.Exists) && !File.Exists(plan2.AudioPath + ".part"), "Отмена: файлов не осталось");
+
+    var plan3 = FragmentSaver.Plan(doc.State, R, 1000L * R, 1060L * R, "Успех", doc.Title, audioDir, textDir, enc, txt, doc.SubtitleKind);
+    await doc.CutAndSaveAsync(plan3, enc, null, null, default);
+    Check(doc.State.Length == before.Length - 60L * R && plan3.AllPaths.All(File.Exists), "Успешное «Вырезать и сохранить»: пара записана, участок вырезан");
+    doc.Undo();
+    Check(ReferenceEquals(doc.State, before), "…и отменяется одним Ctrl+Z");
+}
+
+// ---------- 9 ----------
+Section("9. Проект сохраняется, закрывается и открывается снова");
+{
+    doc.Apply(EditEngine.AddMarker(doc.State, 600L * R, "Основная часть"), "Граница");
+    doc.Apply(EditEngine.Split(doc.State, 1203L * R), "Разделение");
+    doc.Effects.GainEnabled = true;
+    doc.Effects.GainDb = 3;
+    var saved = doc.State;
+    string proj = Path.Combine(outDir, "Тест" + Document.ProjectExtension);
+    doc.SaveProject(proj, 12345);
+    Check(!doc.Dirty, "После сохранения проект не помечен как изменённый");
+    doc.Dispose();
+    var (d2, cursor) = await Document.OpenProjectAsync(proj, null, null, default);
+    Check(d2.State.Segments.SequenceEqual(saved.Segments), "Монтаж звука восстановлен");
+    Check(d2.State.Cues.SequenceEqual(saved.Cues), "Субтитры (включая пометки) восстановлены");
+    Check(d2.State.Markers.SequenceEqual(saved.Markers) && d2.State.FirstTrackName == saved.FirstTrackName, "Границы и названия треков восстановлены");
+    Check(cursor == 12345 && d2.Effects.GainEnabled && d2.Effects.GainDb == 3 && d2.History.Journal.Count > 0 && d2.Title == "Тестовая лекция", "Курсор, эффекты, журнал операций и название восстановлены");
+    doc = d2;
+}
+
+// ---------- 11 ----------
+Section("11. Экспорт M4A / MP3 / FLAC / WAV: файлы открываются и имеют правильную длительность");
+{
+    long a = 500L * R, b = 620L * R;
+    foreach (var (fmt, codec) in new[] { (AudioFormat.M4a, "aac"), (AudioFormat.Mp3, "mp3"), (AudioFormat.Flac, "flac"), (AudioFormat.Wav, "pcm_s16le") })
+    {
+        var e = new EncodeSettings { Format = fmt };
+        string p = Path.Combine(outDir, "Форматы", "экспорт" + e.Extension);
+        await Exporter.EncodeAsync(doc.State, doc.Pcm, a, b, e, null, p, new AudioTags("Проверка", doc.Title, null), null, default);
+        var info = await MediaInfo.ProbeAsync(p);
+        var dec = await ProcessRunner.RunAsync(Tools.Ffmpeg, ["-v", "error", "-i", p, "-f", "null", "-"], default);
+        long est = e.EstimateBytes(120, R, doc.Pcm.Channels, doc.Pcm.IsFloat);
+        long real = new FileInfo(p).Length;
+        Check(info.Codec == codec && Math.Abs(info.Duration - 120) < 0.06 && dec.ExitCode == 0 && dec.StdErr.Trim().Length == 0,
+            $"{fmt}: кодек {info.Codec}, {info.Duration:0.000} с, декодируется без ошибок; размер {real / 1024} КБ (оценка {est / 1024} КБ)");
+    }
+    // lossless-цепочка: WAV-экспорт побитно совпадает с рабочим PCM
+    string wav = Path.Combine(outDir, "Форматы", "экспорт.wav");
+    var raw = await File.ReadAllBytesAsync(wav);
+    var expect = new byte[R * doc.Pcm.BytesPerFrame];
+    doc.Pcm.CopyRaw(doc.State.TimelineToSource(a), R, expect);
+    int dataPos = raw.AsSpan().IndexOf("data"u8) + 8;
+    Check(raw.AsSpan(dataPos, expect.Length).SequenceEqual(expect), "WAV: отсчёты побитно совпадают с монтажом (без лишнего перекодирования)");
+
+    var fx = new EffectSettings { GainEnabled = true, GainDb = -6, Normalize = NormalizeMode.Peak, FadeInEnabled = true, FadeOutEnabled = true, DenoiseEnabled = true, EqEnabled = true };
+    string pfx = Path.Combine(outDir, "Форматы", "эффекты.flac");
+    await Exporter.EncodeAsync(doc.State, doc.Pcm, a, b, new EncodeSettings { Format = AudioFormat.Flac }, fx, pfx, null, null, default);
+    var vd = await ProcessRunner.RunAsync(Tools.Ffmpeg, ["-v", "info", "-i", pfx, "-af", "volumedetect", "-f", "null", "-"], default);
+    var mv = System.Text.RegularExpressions.Regex.Match(vd.StdErr, @"max_volume:\s*(-?[\d.]+) dB");
+    Check(mv.Success && Math.Abs(double.Parse(mv.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)) < 12, "Цепочка эффектов (EQ, шумоподавление, нормализация, фейды) отрабатывает", mv.Value);
+    var mono = new EncodeSettings { Format = AudioFormat.Mp3, Mp3Vbr = 4 };
+    await Exporter.EncodeAsync(doc.State, doc.Pcm, a, b, mono, null, Path.Combine(outDir, "Форматы", "vbr.mp3"), null, null, default);
+    Check((await MediaInfo.ProbeAsync(Path.Combine(outDir, "Форматы", "vbr.mp3"))).Duration is > 119.9 and < 120.1, "MP3 VBR экспортируется");
+}
+doc.Dispose();
+
+// ---------- 10 + скорость ----------
+if (perf)
+{
+    Section("10. 90-минутная запись: скорость импорта, отрисовки и экспорта");
+    string big = Path.Combine(data, "Лекция 90 минут.m4a");
+    await Gen(big, Speechy(5400, 48000), "-ac 2 -c:a aac -b:a 96k");
+    WriteSrt(Path.ChangeExtension(big, ".srt"), 5400, 4);
+    var cacheKeyDirs = Directory.Exists(AudioCache.Root) ? Directory.GetDirectories(AudioCache.Root).ToHashSet() : new HashSet<string>();
+    sw.Restart();
+    var d = await Document.ImportAsync(big, null, SubtitleKind.None, null, default);
+    long tImport = sw.ElapsedMilliseconds;
+    bool cold = !cacheKeyDirs.Contains(d.Audio.CacheDir);
+    Console.WriteLine($"  импорт ({(cold ? "первый, с декодированием" : "из кеша")}): {tImport} мс, {d.Audio.Info.Describe()}, {TimeFmt.Hms(d.Pcm.Duration)}, реплик: {d.State.Cues.Length}");
+    Check(Math.Abs(d.Pcm.Duration - 5400) < 0.1, "Длительность 90:00");
+    if (cold) Check(tImport < 60000, $"Первый импорт 90 минут занял {tImport / 1000.0:0.0} с");
+    d.Dispose();
+    sw.Restart();
+    d = await Document.ImportAsync(big, null, SubtitleKind.None, null, default);
+    Check(sw.ElapsedMilliseconds < 3000, $"Повторное открытие из кеша: {sw.ElapsedMilliseconds} мс");
+
+    int rate = d.SampleRate;
+    // имитируем монтаж: 300 разрезов и удалений
+    var st = d.State;
+    for (int i = 0; i < 300; i++) st = EditEngine.Delete(st, (10L + i * 17) * rate, (11L + i * 17) * rate);
+    int w = 3840, h = 600;
+    var px = new uint[w * h];
+    double worst = 0, sum = 0;
+    int count = 0;
+    foreach (double fpp in new[] { st.Length / (double)w, 65536, 20000, 5000, 1024, 400, 256, 100, 20, 4, 1, 0.25 })
+    {
+        for (int k = 0; k < 20; k++)
+        {
+            double start = (st.Length - fpp * w) * k / 19.0;
+            var t0 = Stopwatch.GetTimestamp();
+            WaveformRasterizer.Render(px, w, h, st, d.Pcm, d.Peaks, Math.Max(0, start), fpp, 0xFFD98A4A, 0xFF553322);
+            double ms = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+            worst = Math.Max(worst, ms);
+            sum += ms;
+            count++;
+        }
+    }
+    Console.WriteLine($"  отрисовка волны 3840×600 после 300 правок: в среднем {sum / count:0.00} мс, худший кадр {worst:0.00} мс ({count} кадров на 12 масштабах)");
+    Check(worst < 16.7, "Любой кадр волны рисуется быстрее 16,7 мс (60 кадров/с)");
+    sw.Restart();
+    for (int i = 0; i < 1000; i++) { var s2 = EditEngine.Delete(st, 2000L * rate, 2010L * rate); if (s2.Length == 0) break; }
+    Console.WriteLine($"  правка монтажа (вырезание, {st.Cues.Length} реплик, {st.Segments.Length} сегментов): {sw.ElapsedMilliseconds / 1000.0:0.000} мс на операцию");
+
+    foreach (var e in new[] { new EncodeSettings { Format = AudioFormat.M4a }, new EncodeSettings { Format = AudioFormat.Mp3 }, new EncodeSettings { Format = AudioFormat.Flac }, new EncodeSettings { Format = AudioFormat.Wav } })
+    {
+        string p = Path.Combine(outDir, "90 минут" + e.Extension);
+        sw.Restart();
+        await Exporter.EncodeAsync(d.State, d.Pcm, 0, d.State.Length, e, null, p, null, null, default);
+        long ms = sw.ElapsedMilliseconds;
+        var info = await MediaInfo.ProbeAsync(p);
+        Check(Math.Abs(info.Duration - 5400) < 0.2, $"Экспорт 90 минут в {e.Describe(d.Pcm.Channels)}: {ms / 1000.0:0.0} с (×{5400000.0 / ms:0} от реального времени), {new FileInfo(p).Length / 1048576.0:0.0} МБ");
+        File.Delete(p);
+    }
+
+    // пакетный экспорт 12 треков параллельно
+    var tracks = Enumerable.Range(0, 12).Select(i => (a: i * 450L * rate, b: (i + 1) * 450L * rate)).ToList();
+    sw.Restart();
+    await Parallel.ForEachAsync(tracks, new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 2, 8) }, async (t, ct) =>
+    {
+        var plan = FragmentSaver.Plan(d.State, rate, t.a, t.b, "Трек", d.Title, Path.Combine(outDir, "Треки"), Path.Combine(outDir, "Треки"), enc, txt, d.SubtitleKind, filePrefix: $"{t.a / (450L * rate) + 1:00} ");
+        await FragmentSaver.SaveAsync(plan, d.State, d.Pcm, enc, null, null, ct);
+    });
+    Check(Directory.GetFiles(Path.Combine(outDir, "Треки"), "*.m4a").Length == 12, $"Пакетный экспорт 12 треков (многопоточно): {sw.ElapsedMilliseconds / 1000.0:0.0} с");
+    d.Dispose();
+}
+
+Console.WriteLine($"\nИТОГО: пройдено {passed}, не пройдено {failed}");
+return failed == 0 ? 0 : 1;
+
+sealed class SyncProgress(Action<double> a) : IProgress<double>
+{
+    public void Report(double value) => a(value);
+}

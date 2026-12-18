@@ -1,0 +1,130 @@
+<Window x:Class="AudioMark.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:AudioMark.App"
+        Title="AudioMark" Width="1500" Height="900" MinWidth="1040" MinHeight="600"
+        Background="{DynamicResource Bg}" Foreground="{DynamicResource Text}"
+        FontFamily="{StaticResource UiFont}" FontSize="13.5" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Ideal" AllowDrop="True" Icon="/AudioMark.ico"
+        WindowStartupLocation="CenterScreen">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Меню -->
+        <Border Grid.Row="0" Background="{DynamicResource Panel}" Padding="6,3,6,0">
+            <Menu x:Name="MainMenu" KeyboardNavigation.TabNavigation="None"/>
+        </Border>
+
+        <!-- Панель инструментов -->
+        <Border Grid.Row="1" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1" Padding="8,4,10,6">
+            <DockPanel LastChildFill="True">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Grid Width="250">
+                        <TextBox x:Name="SearchBox" Padding="30,5,8,5" ToolTip="Поиск по тексту лекции (Ctrl+F). Enter — следующее, Shift+Enter — предыдущее"/>
+                        <ContentControl x:Name="SearchIcon" Focusable="False" HorizontalAlignment="Left" Margin="9,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextDim}" IsHitTestVisible="False"/>
+                        <TextBlock x:Name="SearchHint" Text="Поиск по тексту лекции" Margin="32,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextDim}" IsHitTestVisible="False"/>
+                    </Grid>
+                    <TextBlock x:Name="SearchCount" MinWidth="58" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextDim}" TextAlignment="Center"/>
+                </StackPanel>
+                <StackPanel x:Name="ToolBarPanel" Orientation="Horizontal"/>
+            </DockPanel>
+        </Border>
+
+        <!-- Рабочая область -->
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <local:TimelineView x:Name="Timeline"/>
+            <Border x:Name="EmptyState" Background="{DynamicResource Bg}">
+                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="640">
+                    <Image x:Name="EmptyLogo" Width="96" Height="96" Margin="0,0,0,18"/>
+                    <TextBlock Text="AudioMark" FontFamily="{StaticResource DisplayFont}" FontSize="34" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                    <TextBlock Text="Откройте запись лекции — звуковая волна и субтитры появятся на одной шкале времени." TextWrapping="Wrap" TextAlignment="Center"
+                               Foreground="{DynamicResource TextDim}" FontSize="15" Margin="0,10,0,22"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                        <Button x:Name="EmptyOpen" Style="{StaticResource AccentButton}" Content="Открыть аудио или видео…" Padding="20,9" FontSize="14.5"/>
+                        <Button x:Name="EmptyUrl" Content="Импорт по ссылке…" Padding="20,9" FontSize="14.5" Margin="10,0,0,0"/>
+                    </StackPanel>
+                    <TextBlock Text="M4A · AAC · MP3 · WAV · FLAC · MP4 · MKV · проекты AudioMark.  Файл можно просто перетащить в окно.  Одноимённые SRT/VTT подхватываются автоматически."
+                               TextWrapping="Wrap" TextAlignment="Center" Foreground="{DynamicResource TextDim}" FontSize="12.5" Margin="0,22,0,0"/>
+                </StackPanel>
+            </Border>
+            <Border x:Name="TracksPanel" Grid.Column="1" Width="330" Visibility="Collapsed" Background="{DynamicResource Panel}"
+                    BorderBrush="{DynamicResource Border}" BorderThickness="1,0,0,0">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" Text="ТРЕКИ" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" Margin="14,12,14,2"/>
+                    <TextBlock DockPanel.Dock="Top" Text="Границы ставите вы сами (клавиша M). Программа не режет лекцию по паузам." TextWrapping="Wrap"
+                               Foreground="{DynamicResource TextDim}" FontSize="12" Margin="14,0,14,8"/>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="TracksList" Margin="8,0,8,8"/>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+        </Grid>
+
+        <ScrollBar x:Name="HScroll" Grid.Row="3" Orientation="Horizontal" Margin="8,5,8,3" SmallChange="1" />
+
+        <!-- Текущая реплика -->
+        <Border Grid.Row="4" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Border}" BorderThickness="0,1,0,0" Padding="14,8" MinHeight="58">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="CueTime" FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource TextDim}" FontSize="12.5" VerticalAlignment="Top" Margin="0,3,16,0" MinWidth="170"/>
+                <TextBlock x:Name="CueText" Grid.Column="1" TextWrapping="Wrap" FontSize="16" VerticalAlignment="Center" MaxHeight="72" TextTrimming="CharacterEllipsis"/>
+                <Button x:Name="CueEdit" Grid.Column="2" Style="{StaticResource ToolBtn}" VerticalAlignment="Top" ToolTip="Изменить текст и время реплики (F2)"/>
+            </Grid>
+        </Border>
+
+        <!-- Воспроизведение -->
+        <Border Grid.Row="5" Background="{DynamicResource PanelAlt}" BorderBrush="{DynamicResource Border}" BorderThickness="0,1,0,0" Padding="12,7">
+            <DockPanel LastChildFill="False">
+                <StackPanel x:Name="TransportPanel" DockPanel.Dock="Left" Orientation="Horizontal"/>
+                <StackPanel DockPanel.Dock="Left" Margin="18,0,0,0" VerticalAlignment="Center">
+                    <TextBlock x:Name="TimeNow" Text="00:00:00.000" FontFamily="{StaticResource MonoFont}" FontSize="24" FontWeight="SemiBold" ToolTip="Текущее время (Ctrl+G — перейти к времени)"/>
+                </StackPanel>
+                <TextBlock x:Name="TimeTotal" DockPanel.Dock="Left" Text="" FontFamily="{StaticResource MonoFont}" FontSize="13" Foreground="{DynamicResource TextDim}" VerticalAlignment="Bottom" Margin="8,0,0,6"/>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <ContentControl x:Name="VolumeIcon" Focusable="False" Foreground="{DynamicResource TextDim}" VerticalAlignment="Center"/>
+                    <Slider x:Name="VolumeSlider" Width="110" Minimum="0" Maximum="1" Value="1" Margin="8,0,0,0" Focusable="False" ToolTip="Громкость прослушивания (не влияет на экспорт)"/>
+                </StackPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,28,0">
+                    <TextBlock Text="Выделение" Foreground="{DynamicResource Selection}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <TextBlock Text="от" Foreground="{DynamicResource TextDim}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBox x:Name="SelStartBox" Width="142" FontFamily="{StaticResource MonoFont}" ToolTip="Начало выделения. Введите время и нажмите Enter"/>
+                    <TextBlock Text="до" Foreground="{DynamicResource TextDim}" VerticalAlignment="Center" Margin="10,0,6,0"/>
+                    <TextBox x:Name="SelEndBox" Width="142" FontFamily="{StaticResource MonoFont}" ToolTip="Конец выделения. Введите время и нажмите Enter"/>
+                    <TextBlock Text="длительность" Foreground="{DynamicResource TextDim}" VerticalAlignment="Center" Margin="12,0,6,0"/>
+                    <TextBlock x:Name="SelLen" Text="—" FontFamily="{StaticResource MonoFont}" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" MinWidth="104"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- Строка состояния -->
+        <Border Grid.Row="6" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Border}" BorderThickness="0,1,0,0" Padding="12,5" MinHeight="34">
+            <DockPanel LastChildFill="True">
+                <StackPanel x:Name="OpPanel" DockPanel.Dock="Right" Orientation="Horizontal" Visibility="Collapsed" VerticalAlignment="Center">
+                    <TextBlock x:Name="OpTitle" VerticalAlignment="Center" Margin="0,0,10,0" FontWeight="SemiBold"/>
+                    <ProgressBar x:Name="OpBar" Width="260" Minimum="0" Maximum="1" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="OpPercent" VerticalAlignment="Center" Margin="10,0,0,0" MinWidth="40" FontFamily="{StaticResource MonoFont}"/>
+                    <TextBlock x:Name="OpEta" VerticalAlignment="Center" Margin="6,0,0,0" MinWidth="110" Foreground="{DynamicResource TextDim}"/>
+                    <Button x:Name="OpCancel" Content="Отмена" MinHeight="24" Padding="12,2" Margin="8,0,0,0"/>
+                </StackPanel>
+                <TextBlock x:Name="ZoomInfo" DockPanel.Dock="Right" Foreground="{DynamicResource TextDim}" VerticalAlignment="Center" Margin="16,0,16,0"/>
+                <TextBlock x:Name="StatusText" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextDim}"/>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>

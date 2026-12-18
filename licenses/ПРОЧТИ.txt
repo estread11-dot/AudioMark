@@ -1,0 +1,20 @@
+Лицензии компонентов, входящих в комплект AudioMark
+====================================================
+
+1. FFmpeg и ffprobe (папка ffmpeg) — сборка «full» от gyan.dev, лицензия GNU GPL версии 3.
+   Текст лицензии: FFmpeg-LICENSE.txt. Состав сборки и ссылки: FFmpeg-README.txt.
+   Исходный код FFmpeg: https://ffmpeg.org/download.html
+   Сборки и их исходные материалы: https://www.gyan.dev/ffmpeg/builds/
+   AudioMark запускает ffmpeg.exe и ffprobe.exe как отдельные программы и не связывается с ними как с библиотеками.
+
+2. NAudio — лицензия MIT (NAudio-LICENSE.txt).
+
+3. .NET Runtime и WPF — лицензия MIT (dotnet-LICENSE.txt); сторонние уведомления Microsoft
+   находятся в файлах среды выполнения рядом с программой.
+
+4. yt-dlp в комплект НЕ входит. Если он установлен на компьютере, AudioMark вызывает его
+   только для импорта по ссылке. Лицензия yt-dlp: The Unlicense, https://github.com/yt-dlp/yt-dlp
+
+5. Установщик создан с помощью Inno Setup (https://jrsoftware.org/isinfo.php).
+
+Установщик и программа не имеют цифровой подписи.

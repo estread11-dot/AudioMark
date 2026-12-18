@@ -1,0 +1,366 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using AudioMark.Core;
+
+namespace AudioMark.App;
+
+/// <summary>Выбор формата, качества и каналов с предварительной оценкой размера.</summary>
+public sealed class FormatPanel : StackPanel
+{
+    private readonly ComboBox _format = new(), _quality = new(), _channels = new();
+    private readonly TextBlock _size = Ui.Text("", 13, true);
+    private readonly int _rate, _srcChannels;
+    private readonly bool _isFloat;
+    private bool _loading;
+
+    public EncodeSettings Settings { get; }
+    public Func<(double Seconds, int Files)> Duration { get; set; } = () => (0, 1);
+    public event Action? Changed;
+
+    public FormatPanel(EncodeSettings initial, Document doc)
+    {
+        Settings = initial.Clone();
+        _rate = doc.SampleRate;
+        _srcChannels = doc.Pcm.Channels;
+        _isFloat = doc.Pcm.IsFloat;
+
+        foreach (var (f, name) in new[]
+                 {
+                     (AudioFormat.M4a, "M4A (AAC-LC) — основной современный формат"),
+                     (AudioFormat.Mp3, "MP3 — совместимость со старыми устройствами"),
+                     (AudioFormat.Flac, "FLAC — сжатие без потерь"),
+                     (AudioFormat.Wav, "WAV — несжатый звук без потерь")
+                 })
+            _format.Items.Add(new ComboBoxItem { Content = name, Tag = f });
+        _channels.Items.Add(new ComboBoxItem { Content = _srcChannels == 1 ? "Моно (как в исходнике)" : "Стерео (как в исходнике)", Tag = ChannelMode.Source });
+        if (_srcChannels > 1) _channels.Items.Add(new ComboBoxItem { Content = "Моно (свести каналы)", Tag = ChannelMode.Mono });
+
+        Children.Add(Ui.Row("Формат", _format));
+        Children.Add(Ui.Row("Качество", _quality));
+        Children.Add(Ui.Row("Каналы", _channels));
+        Children.Add(Ui.Row("Размер", _size));
+        if (doc.Audio.Info.IsLossy)
+            Children.Add(Ui.Text("Исходник уже сжат с потерями: экспорт не восстановит утраченное качество. Звук кодируется один раз — при окончательном экспорте.", 12, true).Margin(0, 4, 0, 0));
+
+        _loading = true;
+        _format.SelectedIndex = (int)Settings.Format;
+        _channels.SelectedIndex = Settings.Channels == ChannelMode.Mono && _srcChannels > 1 ? 1 : 0;
+        FillQuality();
+        _loading = false;
+
+        _format.SelectionChanged += (_, _) =>
+        {
+            if (_loading) return;
+            Settings.Format = (AudioFormat)((ComboBoxItem)_format.SelectedItem).Tag;
+            FillQuality();
+            Raise();
+        };
+        _quality.SelectionChanged += (_, _) =>
+        {
+            if (_loading || _quality.SelectedItem is not ComboBoxItem it) return;
+            int v = (int)it.Tag;
+            switch (Settings.Format)
+            {
+                case AudioFormat.M4a: Settings.AacBitrate = v; break;
+                case AudioFormat.Mp3:
+                    if (v >= 1000) { Settings.Mp3Vbr = v - 1000; } else { Settings.Mp3Vbr = -1; Settings.Mp3Bitrate = v; }
+                    break;
+                case AudioFormat.Flac: Settings.FlacLevel = v; break;
+                default: Settings.WavBits = v; break;
+            }
+            Raise();
+        };
+        _channels.SelectionChanged += (_, _) =>
+        {
+            if (_loading) return;
+            Settings.Channels = (ChannelMode)((ComboBoxItem)_channels.SelectedItem).Tag;
+            FillQuality();
+            Raise();
+        };
+        Loaded += (_, _) => UpdateEstimate();
+    }
+
+    private void Raise() { UpdateEstimate(); Changed?.Invoke(); }
+
+    private void FillQuality()
+    {
+        bool was = _loading;
+        _loading = true;
+        _quality.Items.Clear();
+        void Add(string text, int tag, bool selected)
+        {
+            var it = new ComboBoxItem { Content = text, Tag = tag };
+            _quality.Items.Add(it);
+            if (selected) _quality.SelectedItem = it;
+        }
+        switch (Settings.Format)
+        {
+            case AudioFormat.M4a:
+                int auto = Settings.OutChannels(_srcChannels) == 1 ? 64 : 96;
+                Add($"Для лекций: {auto} кбит/с ({(auto == 64 ? "моно" : "стерео")})", 0, Settings.AacBitrate == 0);
+                foreach (int b in new[] { 48, 64, 80, 96, 128, 160, 192, 256 }) Add($"{b} кбит/с", b, Settings.AacBitrate == b);
+                break;
+            case AudioFormat.Mp3:
+                foreach (int b in new[] { 64, 96, 128, 160, 192, 256, 320 }) Add($"{b} кбит/с (постоянный)", b, Settings.Mp3Vbr < 0 && Settings.Mp3Bitrate == b);
+                foreach (var (q, d) in new[] { (0, "высшее"), (2, "высокое"), (4, "среднее"), (6, "экономное") })
+                    Add($"VBR V{q} — {d} качество", 1000 + q, Settings.Mp3Vbr == q);
+                break;
+            case AudioFormat.Flac:
+                foreach (var (l, d) in new[] { (0, "быстрое"), (5, "стандартное"), (8, "максимальное") })
+                    Add($"Сжатие {l} — {d} (качество без потерь)", l, Settings.FlacLevel == l);
+                break;
+            default:
+                foreach (var (b, d) in new[] { (16, "16 бит"), (24, "24 бита"), (32, "32 бита, с плавающей точкой") }) Add(d, b, Settings.WavBits == b);
+                break;
+        }
+        if (_quality.SelectedIndex < 0) _quality.SelectedIndex = 0;
+        _loading = was;
+    }
+
+    public void UpdateEstimate()
+    {
+        var (sec, files) = Duration();
+        if (sec <= 0) { _size.Text = "—"; return; }
+        long bytes = Settings.EstimateBytes(sec, _rate, _srcChannels, _isFloat);
+        bool exact = Settings.Format == AudioFormat.Wav;
+        _size.Text = $"{(exact ? "" : "≈ ")}{Ui.Size(bytes)} · {TimeFmt.Hms(sec)}" + (files > 1 ? $" · файлов: {files}" : "") +
+                     (Settings.Format == AudioFormat.Flac ? " (зависит от содержания)" : "");
+    }
+}
+
+public enum ExportMode { Fragment, CutFragment, Export }
+
+public sealed class ExportRequest
+{
+    public required List<SavePlan> Plans { get; init; }
+    public required EncodeSettings Encode { get; init; }
+    public EffectSettings? Effects { get; init; }
+}
+
+/// <summary>Диалог «Сохранить фрагмент» / «Вырезать и сохранить» / «Экспорт».</summary>
+public sealed class ExportDialog : ThemedWindow
+{
+    private readonly Document _doc;
+    private readonly ExportMode _mode;
+    private readonly long _selA, _selB;
+    private readonly TextBox _name = new(), _audioDir, _textDir;
+    private readonly FormatPanel _format;
+    private readonly CheckBox _txt = new() { Content = "TXT (текст с исходными таймкодами)" }, _srt = new() { Content = "SRT" }, _vtt = new() { Content = "VTT" },
+        _fx = new();
+    private readonly RadioButton _scopeAll = new() { Content = "Вся лекция целиком" }, _scopeSel = new(), _scopeTracks = new();
+    private readonly StackPanel _trackList = new();
+    private readonly TextBlock _preview = Ui.Text("", 12.5, true);
+    private readonly List<(CheckBox Box, Track Track)> _tracks = new();
+
+    public ExportRequest? Result { get; private set; }
+
+    public ExportDialog(Window owner, Document doc, ExportMode mode, long selA, long selB, string defaultName, Func<Window, bool>? editText = null)
+    {
+        _doc = doc;
+        _mode = mode;
+        _selA = selA;
+        _selB = selB;
+        bool hasSel = selB > selA;
+        SetupDialog(owner, mode switch
+        {
+            ExportMode.Fragment => "Сохранить фрагмент",
+            ExportMode.CutFragment => "Вырезать и сохранить",
+            _ => "Экспорт"
+        }, 640);
+
+        var s = App.Settings;
+        var body = new StackPanel();
+        var st = doc.State;
+        int R = doc.SampleRate;
+
+        if (mode == ExportMode.Export)
+        {
+            body.Children.Add(Ui.Header("Что экспортировать").Margin(0, 0, 0, 6));
+            var tracks = st.GetTracks();
+            _scopeSel.Content = hasSel ? $"Выделенный участок ({TimeFmt.Hms(doc.ToSec(selB - selA))})" : "Выделенный участок (нет выделения)";
+            _scopeSel.IsEnabled = hasSel;
+            _scopeTracks.Content = $"Размеченные треки ({tracks.Count})";
+            body.Children.Add(_scopeAll);
+            body.Children.Add(_scopeSel);
+            body.Children.Add(_scopeTracks);
+            foreach (var t in tracks)
+            {
+                var cb = new CheckBox { IsChecked = true, Margin = new Thickness(0, 2, 0, 2), Content = $"{t.Index:00}. {t.Name}   ·   {TimeFmt.Hms(doc.ToSec(t.Start))} – {TimeFmt.Hms(doc.ToSec(t.End))}   ·   {TimeFmt.Hms(doc.ToSec(t.Length))}" };
+                cb.Checked += (_, _) => Refresh();
+                cb.Unchecked += (_, _) => Refresh();
+                _tracks.Add((cb, t));
+                _trackList.Children.Add(cb);
+            }
+            var scroll = new ScrollViewer { Content = _trackList, MaxHeight = 170, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(27, 2, 0, 0) };
+            body.Children.Add(scroll);
+            if (tracks.Count > 1) _scopeTracks.IsChecked = true; else if (hasSel) _scopeSel.IsChecked = true; else _scopeAll.IsChecked = true;
+            foreach (var rb in new[] { _scopeAll, _scopeSel, _scopeTracks }) rb.Checked += (_, _) => Refresh();
+            _name.Text = defaultName;
+        }
+        else
+        {
+            var ranges = EditEngine.SourceRanges(st, selA, selB);
+            body.Children.Add(Ui.Text(
+                (mode == ExportMode.CutFragment
+                    ? "Сначала будут записаны и проверены аудио и текст. Только после успешной записи обоих файлов участок вырезается из проекта.\n"
+                    : "Выделенный звук и текст сохраняются в файлы. Лекция в проекте не изменяется.\n") +
+                $"Время в оригинальной лекции: {string.Join("; ", ranges.Select(r => TextExport.RangeText(r, R)))}" +
+                (ranges.Count > 1 ? $"  (фрагмент составлен из {ranges.Count} несмежных участков)" : "") +
+                $"\nДлительность: {TimeFmt.Hms(doc.ToSec(selB - selA))}", 13, true).Margin(0, 0, 0, 10));
+            _name.Text = defaultName;
+            _name.TextChanged += (_, _) => Refresh();
+            body.Children.Add(Ui.Row("Название фрагмента", _name));
+        }
+
+        body.Children.Add(Ui.Header("Папки"));
+        var (ap, ab) = Ui.FolderPicker(s.AudioDir ?? Path.Combine(AppSettings.DefaultDocs, "Аудио"), this);
+        var (tp, tb) = Ui.FolderPicker(s.TextDir ?? Path.Combine(AppSettings.DefaultDocs, "Текст"), this);
+        _audioDir = ab;
+        _textDir = tb;
+        body.Children.Add(Ui.Row("Аудио", ap));
+        body.Children.Add(Ui.Row("Текст", tp));
+        ab.TextChanged += (_, _) => Refresh();
+        tb.TextChanged += (_, _) => Refresh();
+
+        body.Children.Add(Ui.Header("Звук"));
+        _format = new FormatPanel(s.Encode, doc) { Duration = CurrentDuration };
+        _format.Changed += Refresh;
+        body.Children.Add(_format);
+        if (doc.Effects.Any)
+        {
+            _fx.Content = "Применить обработку: " + doc.Effects.Summary();
+            _fx.IsChecked = true;
+            body.Children.Add(_fx.Margin(0, 8, 0, 0));
+        }
+
+        body.Children.Add(Ui.Header("Текст"));
+        var tl = new StackPanel { Orientation = Orientation.Horizontal };
+        _txt.IsChecked = mode != ExportMode.Export || s.Text.Txt;
+        _txt.IsEnabled = mode == ExportMode.Export;
+        _srt.IsChecked = s.Text.Srt;
+        _vtt.IsChecked = s.Text.Vtt;
+        tl.Children.Add(_txt);
+        tl.Children.Add(_srt.Margin(22, 4, 0, 4));
+        tl.Children.Add(_vtt.Margin(22, 4, 0, 4));
+        foreach (var c in new[] { _txt, _srt, _vtt }) { c.Checked += (_, _) => Refresh(); c.Unchecked += (_, _) => Refresh(); }
+        body.Children.Add(tl);
+        body.Children.Add(Ui.Text("SRT и VTT отсчитываются от начала каждого готового файла.", 12, true));
+        if (doc.State.Cues.Length == 0)
+            body.Children.Add(Ui.Text("В проекте нет субтитров: текстовые файлы будут содержать только сведения о диапазоне.", 12, true));
+
+        if (editText is not null && doc.State.Cues.Length > 0)
+        {
+            var eb = Ui.Button("Проверить и исправить текст…", () => { if (editText(this)) Refresh(); }, false, "edit");
+            eb.Margin = new Thickness(0, 8, 0, 0);
+            eb.HorizontalAlignment = HorizontalAlignment.Left;
+            body.Children.Add(eb);
+        }
+
+        body.Children.Add(Ui.Header("Имена файлов"));
+        body.Children.Add(_preview);
+
+        var ok = Ui.Button(mode switch { ExportMode.CutFragment => "Сохранить и вырезать", ExportMode.Fragment => "Сохранить", _ => "Экспортировать" }, Accept, true);
+        ok.IsDefault = true;
+        SetBody(body, ok, Ui.Button("Отмена", Close));
+        Loaded += (_, _) =>
+        {
+            Refresh();
+            if (mode != ExportMode.Export) { _name.Focus(); _name.SelectAll(); }
+        };
+    }
+
+    private (double, int) CurrentDuration()
+    {
+        var plans = BuildPlans(false);
+        return (plans.Sum(p => _doc.ToSec(p.End - p.Start)), plans.Count);
+    }
+
+    private TextOptions CurrentText() => new() { Txt = _txt.IsChecked == true, Srt = _srt.IsChecked == true, Vtt = _vtt.IsChecked == true };
+
+    private List<SavePlan> BuildPlans(bool validate)
+    {
+        var st = _doc.State;
+        int R = _doc.SampleRate;
+        string ad = _audioDir.Text.Trim(), td = _textDir.Text.Trim();
+        var enc = _format?.Settings ?? App.Settings.Encode;
+        var text = CurrentText();
+        var plans = new List<SavePlan>();
+        SavePlan Make(long a, long b, string name, int? no = null, int? total = null, string? prefix = null, bool range = true) =>
+            FragmentSaver.Plan(st, R, a, b, name, _doc.Title, ad, td, enc, text, _doc.SubtitleKind, no, total, prefix, range);
+
+        if (_mode != ExportMode.Export)
+        {
+            string name = _name.Text.Trim();
+            if (name.Length == 0 && !validate) name = "Фрагмент";
+            if (name.Length > 0) plans.Add(Make(_selA, _selB, name));
+        }
+        else if (_scopeAll.IsChecked == true) plans.Add(Make(0, st.Length, _doc.Title, range: false));
+        else if (_scopeSel.IsChecked == true) plans.Add(Make(_selA, _selB, _name.Text.Trim().Length > 0 ? _name.Text.Trim() : "Фрагмент"));
+        else
+        {
+            var all = st.GetTracks();
+            foreach (var (box, t) in _tracks)
+                if (box.IsChecked == true) plans.Add(Make(t.Start, t.End, t.Name, t.Index, all.Count, $"{t.Index:00} "));
+        }
+        return plans;
+    }
+
+    private void Refresh()
+    {
+        if (_format is null) return;
+        _trackList.IsEnabled = _scopeTracks.IsChecked == true;
+        _format.UpdateEstimate();
+        var plans = BuildPlans(false);
+        if (plans.Count == 0) { _preview.Text = "Нечего сохранять: укажите название или отметьте треки."; return; }
+        var p = plans[0];
+        var lines = new List<string> { p.AudioPath };
+        lines.AddRange(p.TextFiles.Select(t => t.Path));
+        if (plans.Count > 1) lines.Add($"… и ещё файлов для {plans.Count - 1} тр.");
+        _preview.Text = string.Join("\n", lines);
+    }
+
+    private void Accept()
+    {
+        if (_mode != ExportMode.Export && _name.Text.Trim().Length == 0)
+        {
+            Dialogs.Info(this, Title, "Введите смысловое название фрагмента — оно станет основой имён файлов.");
+            return;
+        }
+        if (_audioDir.Text.Trim().Length == 0 || _textDir.Text.Trim().Length == 0)
+        {
+            Dialogs.Info(this, Title, "Укажите папки для аудио и текста.");
+            return;
+        }
+        List<SavePlan> plans;
+        try { plans = BuildPlans(true); }
+        catch (Exception ex) { Dialogs.Error(this, Title, "Некорректный путь: " + ex.Message); return; }
+        if (plans.Count == 0) { Dialogs.Info(this, Title, "Не выбрано ни одного трека."); return; }
+        var dup = plans.GroupBy(p => p.AudioPath, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
+        if (dup is not null)
+        {
+            Dialogs.Info(this, Title, "Несколько треков получают одинаковое имя файла:\n" + Path.GetFileName(dup.Key) + "\n\nДайте трекам разные названия.");
+            return;
+        }
+        var existing = plans.SelectMany(p => p.ExistingFiles()).ToList();
+        if (existing.Count > 0 && !Dialogs.Confirm(this, "Файлы уже существуют",
+                "Следующие файлы уже существуют и будут заменены:\n\n" + string.Join("\n", existing.Take(12).Select(Path.GetFileName)) +
+                (existing.Count > 12 ? $"\n… и ещё {existing.Count - 12}" : "") + "\n\nЗаменить их?", "Заменить"))
+            return;
+
+        var s = App.Settings;
+        s.AudioDir = _audioDir.Text.Trim();
+        s.TextDir = _textDir.Text.Trim();
+        s.Encode = _format.Settings.Clone();
+        if (_mode == ExportMode.Export) s.Text = CurrentText();
+        else { s.Text.Srt = _srt.IsChecked == true; s.Text.Vtt = _vtt.IsChecked == true; }
+        s.Save();
+        Result = new ExportRequest
+        {
+            Plans = plans,
+            Encode = _format.Settings.Clone(),
+            Effects = _doc.Effects.Any && _fx.IsChecked == true ? _doc.Effects.Clone() : null
+        };
+        Close();
+    }
+}

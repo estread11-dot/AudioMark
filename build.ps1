@@ -1,0 +1,34 @@
+﻿# Полная сборка AudioMark: тесты ядра, публикация, комплектация, установщик.
+# Запуск:  powershell -ExecutionPolicy Bypass -File build.ps1 [-SkipTests]
+param([switch]$SkipTests)
+$ErrorActionPreference = 'Stop'
+$root = $PSScriptRoot
+Set-Location $root
+
+if (-not $SkipTests) {
+    dotnet run -c Release --project tests\AudioMark.Tests
+    if ($LASTEXITCODE -ne 0) { throw 'Тесты ядра не пройдены' }
+}
+
+$pub = Join-Path $root 'build\publish'
+if (Test-Path $pub) { Remove-Item $pub -Recurse -Force }
+dotnet publish src\AudioMark.App -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=true -p:DebugType=none -o $pub
+if ($LASTEXITCODE -ne 0) { throw 'Публикация не удалась' }
+
+# FFmpeg: берём установленную на машине сборки копию (gyan.dev, GPL v3)
+$ff = (Get-Command ffmpeg.exe).Source
+$ffDir = Split-Path $ff
+New-Item -ItemType Directory -Force "$pub\ffmpeg" | Out-Null
+Copy-Item "$ffDir\ffmpeg.exe", "$ffDir\ffprobe.exe" "$pub\ffmpeg"
+New-Item -ItemType Directory -Force "$pub\licenses", "$pub\docs", "$pub\tools" | Out-Null
+Copy-Item licenses\* "$pub\licenses"
+Copy-Item (Join-Path (Split-Path $ffDir) 'LICENSE') "$pub\licenses\FFmpeg-LICENSE.txt"
+Copy-Item (Join-Path (Split-Path $ffDir) 'README.txt') "$pub\licenses\FFmpeg-README.txt"
+Copy-Item docs\* "$pub\docs" -Recurse
+Set-Content "$pub\tools\ПРОЧТИ.txt" 'Положите сюда yt-dlp.exe, если хотите использовать импорт по ссылке без установки yt-dlp в систему.' -Encoding utf8
+
+$iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $iscc) { throw 'Не найден Inno Setup 6 (ISCC.exe)' }
+& $iscc /Qp installer\AudioMark.iss
+if ($LASTEXITCODE -ne 0) { throw 'Сборка установщика не удалась' }
+Get-Item dist\Setup.exe | Select-Object FullName, @{n='МБ';e={[math]::Round($_.Length/1MB,1)}}

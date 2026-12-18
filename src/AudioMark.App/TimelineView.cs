@@ -1,0 +1,741 @@
+using System.Globalization;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using AudioMark.Core;
+
+namespace AudioMark.App;
+
+public enum TimelineTool { Select, Scissors, Zoom }
+public enum TimelineZone { Ruler, Markers, Wave, Subs }
+public sealed record TimelineHit(TimelineZone Zone, long Frame, Cue? Cue, Marker? Marker);
+
+/// <summary>
+/// Единая шкала: линейка времени, границы треков, звуковая волна и субтитры.
+/// Всё рисуется одним элементом в одной системе координат, поэтому волна и текст
+/// перемещаются строго синхронно при любом масштабе и прокрутке.
+/// </summary>
+public sealed class TimelineView : FrameworkElement
+{
+    private const double RulerH = 28, MarkerH = 24;
+    public const double MinFpp = 0.25;
+
+    private Document? _doc;
+    private double _fpp = 1000, _scroll;
+    private long _cursor, _selStart, _selEnd;
+    private double _subFont = 14;
+    private double _gain = 1;
+    private TimelineTool _tool = TimelineTool.Select;
+
+    private WriteableBitmap? _bmp;
+    private uint[] _px = [];
+    private (EditState? st, double scroll, double fpp, int w, int h, double gain, int theme) _bmpKey;
+    private int _themeVersion;
+    private readonly Dictionary<(int, int), FormattedText> _textCache = new();
+    private (EditState? st, double fpp, double font, int theme) _textKey;
+
+    private readonly DrawingVisual _playVisual = new();
+    private readonly DrawingVisual _hoverVisual = new();
+    private readonly VisualCollection _children;
+    private long _playPos = -1;
+
+    private Brush _bg = Brushes.Black, _panel = Brushes.Black, _waveBg = Brushes.Black, _laneBg = Brushes.Black, _text = Brushes.White, _dim = Brushes.Gray,
+        _selFill = Brushes.Teal, _sel = Brushes.Teal, _cueBg = Brushes.Gray, _cueCur = Brushes.Gray, _cueSel = Brushes.Gray, _review = Brushes.OrangeRed,
+        _marker = Brushes.Gold, _hit = Brushes.Yellow, _border = Brushes.Gray, _accent = Brushes.Orange, _cursorBrush = Brushes.White, _play = Brushes.Orange;
+    private Pen _tickPen = new(Brushes.Gray, 1), _cuePen = new(Brushes.Gray, 1), _cueSelPen = new(Brushes.Teal, 2), _reviewPen = new(Brushes.OrangeRed, 1.5),
+        _hitPen = new(Brushes.Yellow, 1.5), _hitActivePen = new(Brushes.Yellow, 3), _selPen = new(Brushes.Teal, 2), _cursorPen = new(Brushes.White, 1),
+        _markerPen = new(Brushes.Gold, 1.5), _splitPen = new(Brushes.Gray, 1), _borderPen = new(Brushes.Gray, 1);
+    private uint _waveColor = 0xFFE0914E, _axisColor = 0xFF5B3E2A;
+    private readonly Typeface _typeface = new(new FontFamily("Segoe UI Variable Text, Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+    private readonly Typeface _typefaceBold = new(new FontFamily("Segoe UI Variable Text, Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+
+    private enum Drag { None, Select, EdgeL, EdgeR, Marker, ZoomRect }
+    private Drag _drag;
+    private long _anchor;
+    private double _downX, _lastX;
+    private bool _moved;
+    private int _dragMarkerId;
+    private long _dragMarkerPos;
+    private readonly DispatcherTimer _autoScroll;
+
+    public HashSet<int> SearchHits { get; } = new();
+    public int? ActiveHit { get; set; }
+
+    public event Action? ViewChanged;
+    public event Action? SelectionChanged;
+    public event Action<long>? UserSeek;
+    public event Action<Cue>? CueEditRequested;
+    public event Action<long>? SplitRequested;
+    public event Action<int, long>? MarkerMoved;
+    public event Action<int?>? TrackRenameRequested;
+    public event Action<TimelineHit>? ContextRequested;
+
+    public TimelineView()
+    {
+        _children = new VisualCollection(this) { _playVisual, _hoverVisual };
+        Focusable = true;
+        FocusVisualStyle = null;
+        ClipToBounds = true;
+        SnapsToDevicePixels = true;
+        RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.NearestNeighbor);
+        _autoScroll = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(30) };
+        _autoScroll.Tick += (_, _) => AutoScrollTick();
+        LoadTheme();
+        App.ThemeChanged += LoadTheme;
+        SizeChanged += (_, _) => { ClampView(); DrawOverlays(); ViewChanged?.Invoke(); };
+    }
+
+    protected override int VisualChildrenCount => _children.Count;
+    protected override Visual GetVisualChild(int index) => _children[index];
+
+    // ---------- Публичное состояние ----------
+
+    public Document? Doc
+    {
+        get => _doc;
+        set
+        {
+            _doc = value;
+            _cursor = _selStart = _selEnd = 0;
+            _playPos = -1;
+            SearchHits.Clear();
+            ActiveHit = null;
+            _textCache.Clear();
+            if (_doc is not null) ZoomAll(); else InvalidateVisual();
+            UpdatePlayhead();
+            SelectionChanged?.Invoke();
+        }
+    }
+
+    private EditState? State => _doc?.State;
+    private long Length => _doc?.State.Length ?? 0;
+    public double Fpp => _fpp;
+    public double ScrollFrames => _scroll;
+    public double ViewFrames => ActualWidth * _fpp;
+    public long CursorPos => _cursor;
+    public long SelStart => _selStart;
+    public long SelEnd => _selEnd;
+    public bool HasSelection => _selEnd > _selStart;
+    public double SubHeight => Math.Ceiling(_subFont * 1.34 * 3) + 20;
+
+    public TimelineTool Tool
+    {
+        get => _tool;
+        set
+        {
+            _tool = value;
+            Cursor = value switch { TimelineTool.Scissors => Cursors.Cross, TimelineTool.Zoom => Cursors.Hand, _ => Cursors.IBeam };
+            SetHover(-1);
+        }
+    }
+
+    public double SubtitleFontSize
+    {
+        get => _subFont;
+        set { _subFont = Math.Clamp(value, 10, 30); _textCache.Clear(); InvalidateVisual(); }
+    }
+
+    public double VerticalGain
+    {
+        get => _gain;
+        set { _gain = Math.Clamp(value, 0.25, 32); InvalidateVisual(); }
+    }
+
+    /// <summary>Вызывать после любого изменения документа (правка, отмена, загрузка).</summary>
+    public void OnStateChanged()
+    {
+        long len = Length;
+        _cursor = Math.Clamp(_cursor, 0, len);
+        _selStart = Math.Clamp(_selStart, 0, len);
+        _selEnd = Math.Clamp(_selEnd, 0, len);
+        ClampView();
+        InvalidateVisual();
+        ViewChanged?.Invoke();
+        SelectionChanged?.Invoke();
+    }
+
+    public void SetCursor(long pos, bool clearSelection = true, bool ensureVisible = true)
+    {
+        _cursor = Math.Clamp(pos, 0, Length);
+        if (clearSelection) _selStart = _selEnd = 0;
+        if (ensureVisible) EnsureVisible(_cursor);
+        InvalidateVisual();
+        SelectionChanged?.Invoke();
+    }
+
+    public void SetSelection(long a, long b, bool ensureVisible = false)
+    {
+        if (a > b) (a, b) = (b, a);
+        _selStart = Math.Clamp(a, 0, Length);
+        _selEnd = Math.Clamp(b, 0, Length);
+        if (HasSelection) _cursor = _selStart;
+        if (ensureVisible) EnsureVisible(_selStart);
+        InvalidateVisual();
+        SelectionChanged?.Invoke();
+    }
+
+    public void ClearSelection()
+    {
+        _selStart = _selEnd = 0;
+        InvalidateVisual();
+        SelectionChanged?.Invoke();
+    }
+
+    /// <summary>Позиция воспроизведения (−1 — скрыть). Обновляется отдельным слоем, без перерисовки волны.</summary>
+    public void SetPlayPosition(long pos, bool follow)
+    {
+        long prev = _playPos;
+        _playPos = pos;
+        if (pos >= 0 && follow && _drag == Drag.None)
+        {
+            double x = XOf(pos);
+            if (x < 0 || x > ActualWidth * 0.92) SetView(pos - ActualWidth * 0.08 * _fpp, _fpp);
+        }
+        UpdatePlayhead();
+        // подсветка текущей реплики меняется только при переходе между репликами
+        if (State is { } st && !ReferenceEquals(st.CueAt(Math.Max(0, prev)), st.CueAt(Math.Max(0, pos)))) InvalidateVisual();
+    }
+
+    // ---------- Координаты и масштаб ----------
+
+    public double XOf(double frame) => (frame - _scroll) / _fpp;
+    public long FrameAt(double x) => Math.Clamp((long)Math.Round(_scroll + x * _fpp), 0, Length);
+
+    private double MaxFpp => Math.Max(MinFpp, Length / Math.Max(100.0, ActualWidth - 24));
+
+    private void ClampView()
+    {
+        _fpp = Math.Clamp(_fpp, MinFpp, MaxFpp);
+        double maxScroll = Math.Max(0, Length - ActualWidth * _fpp + 24 * _fpp);
+        _scroll = Math.Clamp(_scroll, 0, maxScroll);
+    }
+
+    public void SetView(double scroll, double fpp)
+    {
+        _fpp = fpp;
+        _scroll = scroll;
+        ClampView();
+        InvalidateVisual();
+        UpdatePlayhead();
+        ViewChanged?.Invoke();
+    }
+
+    public void ZoomAt(double factor, double anchorX)
+    {
+        double f = _scroll + anchorX * _fpp;
+        double nf = Math.Clamp(_fpp / factor, MinFpp, MaxFpp);
+        SetView(f - anchorX * nf, nf);
+    }
+
+    public void ZoomCentered(double factor)
+    {
+        double x = XOf(_playPos >= 0 ? _playPos : _cursor);
+        if (x < 0 || x > ActualWidth) x = ActualWidth / 2;
+        ZoomAt(factor, x);
+    }
+
+    public void ZoomToRange(long a, long b)
+    {
+        if (b <= a || ActualWidth < 50) return;
+        double fpp = (b - a) / (ActualWidth * 0.9);
+        SetView(a - ActualWidth * 0.05 * fpp, fpp);
+    }
+
+    public void ZoomAll() => SetView(0, double.MaxValue);
+
+    public void EnsureVisible(long pos)
+    {
+        double x = XOf(pos);
+        if (x < 20 || x > ActualWidth - 20) SetView(pos - ActualWidth * 0.3 * _fpp, _fpp);
+    }
+
+    public void ScrollBy(double pixels) => SetView(_scroll + pixels * _fpp, _fpp);
+
+    // ---------- Тема ----------
+
+    private void LoadTheme()
+    {
+        Brush B(string k) { var b = Ui.Brush(k).Clone(); b.Freeze(); return b; }
+        Pen P(Brush b, double t, DashStyle? dash = null)
+        {
+            var p = new Pen(b, t);
+            if (dash is not null) p.DashStyle = dash;
+            p.Freeze();
+            return p;
+        }
+        _bg = B("Bg"); _panel = B("Panel"); _waveBg = B("WaveBg"); _laneBg = B("LaneBg"); _text = B("Text"); _dim = B("TextDim");
+        _selFill = B("SelectionFill"); _sel = B("Selection"); _cueBg = B("CueBg"); _cueCur = B("CueCurrent"); _cueSel = B("CueSelected");
+        _review = B("Review"); _marker = B("MarkerBrush"); _hit = B("SearchHit"); _border = B("Border"); _accent = B("Accent");
+        _cursorBrush = B("CursorLine"); _play = B("Playhead");
+        _tickPen = P(_dim, 1); _cuePen = P(B("CueBorder"), 1); _cueSelPen = P(_sel, 2); _reviewPen = P(_review, 1.6, new DashStyle([3, 2], 0));
+        _hitPen = P(_hit, 1.5); _hitActivePen = P(_hit, 3); _selPen = P(_sel, 2); _cursorPen = P(_cursorBrush, 1.2);
+        _markerPen = P(_marker, 1.6); _splitPen = P(B("SplitLine"), 1, new DashStyle([2, 3], 0)); _borderPen = P(_border, 1);
+        var wc = Ui.Color("Wave");
+        var ac = Ui.Color("WaveAxis");
+        _waveColor = 0xFF000000u | ((uint)wc.R << 16) | ((uint)wc.G << 8) | wc.B;
+        _axisColor = 0xFF000000u | ((uint)ac.R << 16) | ((uint)ac.G << 8) | ac.B;
+        _themeVersion++;
+        _textCache.Clear();
+        InvalidateVisual();
+        DrawOverlays();
+    }
+
+    // ---------- Отрисовка ----------
+
+    private FormattedText Ft(string s, double size, Brush brush, bool bold = false) =>
+        new(s, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, bold ? _typefaceBold : _typeface, size, brush,
+            VisualTreeHelper.GetDpi(this).PixelsPerDip);
+
+    private static double Snap(double x) => Math.Round(x) + 0.5;
+
+    protected override void OnRender(DrawingContext dc)
+    {
+        double w = ActualWidth, h = ActualHeight;
+        dc.DrawRectangle(_bg, null, new Rect(0, 0, w, h));
+        var st = State;
+        if (_doc is null || st is null || w < 10 || h < RulerH + MarkerH + 60) return;
+
+        double subH = SubHeight;
+        double waveTop = RulerH + MarkerH, subTop = Math.Max(waveTop + 40, h - subH), waveH = subTop - waveTop;
+        subH = h - subTop;
+        dc.DrawRectangle(_panel, null, new Rect(0, 0, w, waveTop));
+        dc.DrawRectangle(_waveBg, null, new Rect(0, waveTop, w, waveH));
+        dc.DrawRectangle(_laneBg, null, new Rect(0, subTop, w, subH));
+
+        DrawRuler(dc, w);
+        DrawWave(dc, st, w, waveTop, waveH);
+        DrawSplits(dc, st, w, waveTop, waveH);
+        DrawTracks(dc, st, w, h);
+        DrawCues(dc, st, w, subTop, subH);
+        dc.DrawLine(_borderPen, new Point(0, Snap(subTop) - 1), new Point(w, Snap(subTop) - 1));
+        dc.DrawLine(_borderPen, new Point(0, Snap(waveTop) - 1), new Point(w, Snap(waveTop) - 1));
+
+        if (HasSelection)
+        {
+            double x1 = Math.Max(-4, XOf(_selStart)), x2 = Math.Min(w + 4, XOf(_selEnd));
+            if (x2 > x1)
+            {
+                dc.DrawRectangle(_selFill, null, new Rect(x1, waveTop, x2 - x1, h - waveTop));
+                dc.DrawRectangle(_sel, null, new Rect(x1, RulerH - 5, x2 - x1, 5));
+                foreach (double x in new[] { x1, x2 })
+                {
+                    dc.DrawLine(_selPen, new Point(Math.Round(x), RulerH - 5), new Point(Math.Round(x), h));
+                    dc.DrawRectangle(_sel, null, new Rect(Math.Round(x) - 4, waveTop, 8, 12));
+                }
+            }
+        }
+        if (_drag == Drag.ZoomRect && _moved)
+        {
+            double a = Math.Min(_downX, _lastX), b = Math.Max(_downX, _lastX);
+            dc.DrawRectangle(null, _hitPen, new Rect(a, waveTop + 2, b - a, h - waveTop - 4));
+        }
+
+        double cx = XOf(_cursor);
+        if (cx >= -1 && cx <= w + 1)
+        {
+            double x = Snap(cx);
+            dc.DrawLine(_cursorPen, new Point(x, 6), new Point(x, h));
+            var tri = new StreamGeometry();
+            using (var g = tri.Open())
+            {
+                g.BeginFigure(new Point(x - 6, 0), true, true);
+                g.LineTo(new Point(x + 6, 0), true, false);
+                g.LineTo(new Point(x, 9), true, false);
+            }
+            dc.DrawGeometry(_cursorBrush, null, tri);
+        }
+    }
+
+    private void DrawRuler(DrawingContext dc, double w)
+    {
+        int rate = _doc!.SampleRate;
+        double secPerPx = _fpp / rate;
+        double[] steps = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+        double step = steps.FirstOrDefault(s => s / secPerPx >= 96, 3600);
+        double minor = step / 5;
+        double t0 = Math.Floor(_scroll / rate / minor) * minor;
+        double tEnd = Math.Min(Length / (double)rate, (_scroll + w * _fpp) / rate);
+        for (int i = 0; ; i++)
+        {
+            double t = t0 + i * minor;
+            if (t > tEnd + minor) break;
+            if (t < 0) continue;
+            double x = Snap(XOf(t * rate));
+            bool major = Math.Abs(t / step - Math.Round(t / step)) < 1e-6;
+            dc.DrawLine(_tickPen, new Point(x, major ? RulerH - 12 : RulerH - 6), new Point(x, RulerH - 1));
+            if (major)
+            {
+                string label = ShortTime(Math.Floor(t + 1e-9));
+                if (step < 1)
+                {
+                    int ms = (int)Math.Round((t - Math.Floor(t + 1e-9)) * 1000);
+                    label += "." + ms.ToString("000")[..(step >= 0.1 ? 1 : step >= 0.01 ? 2 : 3)];
+                }
+                dc.DrawText(Ft(label, 11.5, _dim), new Point(x + 4, 3));
+            }
+        }
+    }
+
+    private static string ShortTime(double sec)
+    {
+        long t = (long)Math.Round(sec);
+        return t >= 3600 ? $"{t / 3600}:{t / 60 % 60:00}:{t % 60:00}" : $"{t / 60}:{t % 60:00}";
+    }
+
+    private void DrawWave(DrawingContext dc, EditState st, double w, double top, double height)
+    {
+        var dpi = VisualTreeHelper.GetDpi(this);
+        int pw = Math.Max(1, (int)Math.Round(w * dpi.DpiScaleX)), ph = Math.Max(1, (int)Math.Round(height * dpi.DpiScaleY));
+        if (_bmp is null || _bmp.PixelWidth != pw || _bmp.PixelHeight != ph)
+        {
+            _bmp = new WriteableBitmap(pw, ph, 96 * dpi.DpiScaleX, 96 * dpi.DpiScaleY, PixelFormats.Pbgra32, null);
+            _px = new uint[pw * ph];
+            _bmpKey = default;
+        }
+        var key = ((EditState?)st, _scroll, _fpp, pw, ph, _gain, _themeVersion);
+        if (!key.Equals(_bmpKey))
+        {
+            WaveformRasterizer.Render(_px, pw, ph, st, _doc!.Pcm, _doc.Peaks, _scroll, _fpp / dpi.DpiScaleX, _waveColor, _axisColor, _gain);
+            _bmp.WritePixels(new Int32Rect(0, 0, pw, ph), _px, pw * 4, 0);
+            _bmpKey = key;
+        }
+        dc.DrawImage(_bmp, new Rect(0, top, pw / dpi.DpiScaleX, ph / dpi.DpiScaleY));
+    }
+
+    private void DrawSplits(DrawingContext dc, EditState st, double w, double top, double height)
+    {
+        int i = st.FindSegment((long)Math.Max(0, _scroll));
+        if (i < 0) return;
+        double lastX = -10;
+        for (i++; i < st.Segments.Length; i++)
+        {
+            double x = XOf(st.SegmentOffset(i));
+            if (x > w) break;
+            if (x - lastX < 3) continue;
+            lastX = x;
+            dc.DrawLine(_splitPen, new Point(Snap(x), top), new Point(Snap(x), top + height));
+        }
+    }
+
+    private void DrawTracks(DrawingContext dc, EditState st, double w, double h)
+    {
+        foreach (var t in st.GetTracks())
+        {
+            long start = t.MarkerId == _dragMarkerId && _drag == Drag.Marker ? _dragMarkerPos : t.Start;
+            double x1 = XOf(start), x2 = XOf(t.End);
+            if (x2 < 0 || x1 > w) continue;
+            if (t.MarkerId is not null && x1 >= -12)
+            {
+                double x = Snap(x1);
+                dc.DrawLine(_markerPen, new Point(x, RulerH + 2), new Point(x, h));
+                var flag = new StreamGeometry();
+                using (var g = flag.Open())
+                {
+                    g.BeginFigure(new Point(x, RulerH + 3), true, true);
+                    g.LineTo(new Point(x + 11, RulerH + 3), true, false);
+                    g.LineTo(new Point(x + 7.5, RulerH + 8.5), true, false);
+                    g.LineTo(new Point(x + 11, RulerH + 14), true, false);
+                    g.LineTo(new Point(x, RulerH + 14), true, false);
+                }
+                dc.DrawGeometry(_marker, null, flag);
+            }
+            double tx = Math.Max(x1, 0) + (t.MarkerId is not null && x1 >= -12 ? 16 : 8);
+            double avail = Math.Min(x2, w) - tx - 8;
+            if (avail > 24)
+            {
+                var ft = Ft($"{t.Index}. {t.Name}", 12, _marker, true);
+                ft.MaxTextWidth = avail;
+                ft.MaxLineCount = 1;
+                ft.Trimming = TextTrimming.CharacterEllipsis;
+                dc.DrawText(ft, new Point(tx, RulerH + 3));
+            }
+        }
+    }
+
+    private void DrawCues(DrawingContext dc, EditState st, double w, double top, double height)
+    {
+        var tk = ((EditState?)st, _fpp, _subFont, _themeVersion);
+        if (!tk.Equals(_textKey)) { _textCache.Clear(); _textKey = tk; }
+        long from = (long)Math.Max(0, _scroll), to = (long)(_scroll + w * _fpp) + 1;
+        long cur = _playPos >= 0 ? _playPos : _cursor;
+        double boxTop = top + 5, boxH = height - 10;
+        foreach (var c in st.CuesOverlapping(from, to))
+        {
+            double x1 = XOf(c.Start), x2 = XOf(c.End);
+            double bw = Math.Max(1.5, x2 - x1 - 1);
+            bool inSel = HasSelection && c.End > _selStart && c.Start < _selEnd;
+            bool isCur = c.Start <= cur && cur < c.End;
+            bool hit = SearchHits.Contains(c.Id);
+            var fill = inSel ? _cueSel : isCur ? _cueCur : _cueBg;
+            var pen = hit ? (ActiveHit == c.Id ? _hitActivePen : _hitPen) : c.NeedsReview ? _reviewPen : inSel ? _cueSelPen : _cuePen;
+            if (bw < 26)
+            {
+                dc.DrawRectangle(hit ? _hit : c.NeedsReview ? _review : inSel ? _sel : _cuePen.Brush, null, new Rect(x1, boxTop, bw, boxH));
+                continue;
+            }
+            var rect = new Rect(Math.Round(x1) + 0.5, Math.Round(boxTop) + 0.5, Math.Round(bw), Math.Round(boxH));
+            dc.DrawRoundedRectangle(fill, pen, rect, 6, 6);
+            double tx = Math.Max(rect.X, 0) + 7;
+            double avail = rect.Right - tx - (c.NeedsReview ? 22 : 6);
+            if (avail < 14) continue;
+            int wKey = (int)avail;
+            if (!_textCache.TryGetValue((c.Id, wKey), out var ft))
+            {
+                ft = Ft(c.Text, _subFont, _text);
+                ft.MaxTextWidth = avail;
+                ft.MaxTextHeight = Math.Max(_subFont * 1.3, boxH - 6);
+                ft.Trimming = TextTrimming.CharacterEllipsis;
+                if (_textCache.Count > 4000) _textCache.Clear();
+                _textCache[(c.Id, wKey)] = ft;
+            }
+            dc.DrawText(ft, new Point(tx, rect.Y + 3));
+            if (c.NeedsReview)
+            {
+                var badge = new Point(rect.Right - 12, rect.Y + 12);
+                dc.DrawEllipse(_review, null, badge, 7.5, 7.5);
+                var ex = Ft("!", 11.5, _bg, true);
+                dc.DrawText(ex, new Point(badge.X - ex.Width / 2, badge.Y - ex.Height / 2));
+            }
+        }
+    }
+
+    private void DrawOverlays()
+    {
+        double h = Math.Max(10, ActualHeight);
+        using (var dc = _playVisual.RenderOpen())
+        {
+            var pen = new Pen(_play, 2);
+            pen.Freeze();
+            dc.DrawLine(pen, new Point(0, 4), new Point(0, h));
+            var tri = new StreamGeometry();
+            using (var g = tri.Open())
+            {
+                g.BeginFigure(new Point(-7, 0), true, true);
+                g.LineTo(new Point(7, 0), true, false);
+                g.LineTo(new Point(0, 11), true, false);
+            }
+            dc.DrawGeometry(_play, null, tri);
+        }
+        using (var dc = _hoverVisual.RenderOpen())
+        {
+            var pen = new Pen(_review, 1.5) { DashStyle = new DashStyle([4, 3], 0) };
+            pen.Freeze();
+            dc.DrawLine(pen, new Point(0, RulerH), new Point(0, h));
+        }
+        UpdatePlayhead();
+        SetHover(-1);
+    }
+
+    private void UpdatePlayhead()
+    {
+        double x = _playPos >= 0 ? XOf(_playPos) : -100;
+        if (x < -20 || x > ActualWidth + 20) x = -100;
+        _playVisual.Transform = new TranslateTransform(Math.Round(x), 0);
+    }
+
+    private void SetHover(double x) => _hoverVisual.Transform = new TranslateTransform(x < 0 ? -100 : Math.Round(x) + 0.5, 0);
+
+    // ---------- Мышь ----------
+
+    public TimelineHit HitTestAt(Point p)
+    {
+        var st = State!;
+        double h = ActualHeight, subTop = Math.Max(RulerH + MarkerH + 40, h - SubHeight);
+        var zone = p.Y < RulerH ? TimelineZone.Ruler : p.Y < RulerH + MarkerH ? TimelineZone.Markers : p.Y < subTop ? TimelineZone.Wave : TimelineZone.Subs;
+        long f = FrameAt(p.X);
+        Cue? cue = null;
+        Marker? marker = null;
+        if (zone == TimelineZone.Subs)
+        {
+            cue = st.CueAt(Math.Min(f, Math.Max(0, st.Length - 1)));
+            if (cue is null)
+            {
+                // узкие реплики: допускаем промах в 3 пикселя
+                long tol = (long)(3 * _fpp);
+                cue = st.CuesOverlapping(Math.Max(0, f - tol), f + tol).FirstOrDefault();
+            }
+        }
+        if (zone == TimelineZone.Markers)
+            marker = st.Markers.Where(m => p.X >= XOf(m.Pos) - 5 && p.X <= XOf(m.Pos) + 13).OrderBy(m => Math.Abs(XOf(m.Pos) - p.X)).FirstOrDefault();
+        return new TimelineHit(zone, f, cue, marker);
+    }
+
+    private bool NearEdge(double x, long frame) => Math.Abs(XOf(frame) - x) <= 5;
+
+    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+    {
+        Focus();
+        if (State is null) return;
+        var p = e.GetPosition(this);
+        var hit = HitTestAt(p);
+        _downX = _lastX = p.X;
+        _moved = false;
+        e.Handled = true;
+
+        if (hit.Zone == TimelineZone.Markers)
+        {
+            if (hit.Marker is not null)
+            {
+                if (e.ClickCount == 2) { TrackRenameRequested?.Invoke(hit.Marker.Id); return; }
+                _drag = Drag.Marker;
+                _dragMarkerId = hit.Marker.Id;
+                _dragMarkerPos = hit.Marker.Pos;
+                CaptureMouse();
+                return;
+            }
+            if (e.ClickCount == 2)
+            {
+                var track = State.GetTracks().LastOrDefault(t => t.Start <= hit.Frame);
+                TrackRenameRequested?.Invoke(track?.MarkerId);
+                return;
+            }
+        }
+        if (hit.Zone == TimelineZone.Subs && hit.Cue is not null && _tool == TimelineTool.Select)
+        {
+            if (e.ClickCount == 2) { CueEditRequested?.Invoke(hit.Cue); return; }
+            if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) SetSelection(hit.Cue.Start, hit.Cue.End);
+            else if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)) SetSelection(Math.Min(HasSelection ? _selStart : _cursor, hit.Cue.Start), Math.Max(HasSelection ? _selEnd : _cursor, hit.Cue.End));
+            else
+            {
+                SetCursor(hit.Cue.Start, true, false);
+                UserSeek?.Invoke(hit.Cue.Start);
+            }
+            return;
+        }
+        if (_tool == TimelineTool.Scissors && hit.Zone != TimelineZone.Markers)
+        {
+            SplitRequested?.Invoke(hit.Frame);
+            return;
+        }
+        if (_tool == TimelineTool.Zoom && hit.Zone != TimelineZone.Markers)
+        {
+            _drag = Drag.ZoomRect;
+            CaptureMouse();
+            return;
+        }
+        if (HasSelection && hit.Zone != TimelineZone.Ruler && NearEdge(p.X, _selStart)) { _drag = Drag.EdgeL; _anchor = _selEnd; }
+        else if (HasSelection && hit.Zone != TimelineZone.Ruler && NearEdge(p.X, _selEnd)) { _drag = Drag.EdgeR; _anchor = _selStart; }
+        else if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
+        {
+            _anchor = HasSelection ? (Math.Abs(hit.Frame - _selStart) < Math.Abs(hit.Frame - _selEnd) ? _selEnd : _selStart) : _cursor;
+            _drag = Drag.Select;
+            _moved = true;
+            SetSelection(_anchor, hit.Frame);
+        }
+        else
+        {
+            _drag = Drag.Select;
+            _anchor = hit.Frame;
+        }
+        CaptureMouse();
+        _autoScroll.Start();
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        if (State is null) return;
+        var p = e.GetPosition(this);
+        _lastX = p.X;
+        if (_drag == Drag.None)
+        {
+            if (_tool == TimelineTool.Scissors) SetHover(p.Y >= RulerH + MarkerH ? p.X : -1);
+            if (_tool == TimelineTool.Select)
+            {
+                var hit = HitTestAt(p);
+                Cursor = hit.Zone == TimelineZone.Markers ? (hit.Marker is not null ? Cursors.SizeWE : Cursors.Arrow)
+                    : HasSelection && hit.Zone != TimelineZone.Ruler && (NearEdge(p.X, _selStart) || NearEdge(p.X, _selEnd)) ? Cursors.SizeWE
+                    : hit.Zone == TimelineZone.Subs && hit.Cue is not null ? Cursors.Hand : Cursors.IBeam;
+            }
+            return;
+        }
+        DragTo(p.X);
+    }
+
+    private void DragTo(double x)
+    {
+        if (Math.Abs(x - _downX) > 3) _moved = true;
+        long f = FrameAt(Math.Clamp(x, 0, ActualWidth));
+        switch (_drag)
+        {
+            case Drag.Select when _moved:
+            case Drag.EdgeL:
+            case Drag.EdgeR:
+                SetSelection(_anchor, f);
+                break;
+            case Drag.Marker when _moved:
+                _dragMarkerPos = Math.Clamp(f, 1, Math.Max(1, Length - 1));
+                InvalidateVisual();
+                break;
+            case Drag.ZoomRect:
+                InvalidateVisual();
+                break;
+        }
+    }
+
+    private void AutoScrollTick()
+    {
+        if (_drag is Drag.None or Drag.ZoomRect) { _autoScroll.Stop(); return; }
+        if (_lastX < 0) { ScrollBy(Math.Max(-60, _lastX * 0.5)); DragTo(_lastX); }
+        else if (_lastX > ActualWidth) { ScrollBy(Math.Min(60, (_lastX - ActualWidth) * 0.5)); DragTo(_lastX); }
+    }
+
+    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+    {
+        var drag = _drag;
+        _drag = Drag.None;
+        _autoScroll.Stop();
+        if (IsMouseCaptured) ReleaseMouseCapture();
+        if (State is null) return;
+        var p = e.GetPosition(this);
+        switch (drag)
+        {
+            case Drag.Select when !_moved:
+                SetCursor(_anchor, true, false);
+                UserSeek?.Invoke(_anchor);
+                break;
+            case Drag.Select or Drag.EdgeL or Drag.EdgeR:
+                if (!HasSelection) SetCursor(_anchor, true, false);
+                break;
+            case Drag.Marker:
+                if (_moved) MarkerMoved?.Invoke(_dragMarkerId, _dragMarkerPos);
+                InvalidateVisual();
+                break;
+            case Drag.ZoomRect:
+                if (_moved) ZoomToRange(FrameAt(Math.Min(_downX, p.X)), FrameAt(Math.Max(_downX, p.X)));
+                else ZoomAt(Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) || Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? 0.5 : 2, p.X);
+                InvalidateVisual();
+                break;
+        }
+    }
+
+    protected override void OnMouseRightButtonUp(MouseButtonEventArgs e)
+    {
+        if (State is null) return;
+        Focus();
+        var p = e.GetPosition(this);
+        if (_tool == TimelineTool.Zoom && p.Y >= RulerH + MarkerH) { ZoomAt(0.5, p.X); e.Handled = true; return; }
+        ContextRequested?.Invoke(HitTestAt(p));
+        e.Handled = true;
+    }
+
+    protected override void OnMouseLeave(MouseEventArgs e) => SetHover(-1);
+
+    protected override void OnMouseWheel(MouseWheelEventArgs e)
+    {
+        if (State is null) return;
+        var p = e.GetPosition(this);
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) ZoomAt(e.Delta > 0 ? 1.3 : 1 / 1.3, p.X);
+        else if (Keyboard.Modifiers.HasFlag(ModifierKeys.Alt)) VerticalGain = _gain * (e.Delta > 0 ? 1.25 : 0.8);
+        else ScrollBy(-Math.Sign(e.Delta) * ActualWidth * 0.12);
+        e.Handled = true;
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        _bmp = null;
+        _textCache.Clear();
+        InvalidateVisual();
+    }
+}

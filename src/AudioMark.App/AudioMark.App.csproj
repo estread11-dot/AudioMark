@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>AudioMark</AssemblyName>
+    <RootNamespace>AudioMark.App</RootNamespace>
+    <ApplicationIcon>..\..\assets\icon\AudioMark.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>1.0.0</Version>
+    <Product>AudioMark</Product>
+    <Description>Аудиоредактор для ручного монтажа лекций по звуковой волне и субтитрам</Description>
+    <Copyright>AudioMark</Copyright>
+    <SatelliteResourceLanguages>ru</SatelliteResourceLanguages>
+    <BuildStamp>$([System.DateTime]::Now.ToString("dd.MM.yyyy"))</BuildStamp>
+    <BuildNumber>$([System.DateTime]::Now.ToString("yyyyMMdd.HHmm"))</BuildNumber>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="BuildDate" Value="$(BuildStamp)" />
+    <AssemblyMetadata Include="BuildNumber" Value="$(BuildNumber)" />
+    <PackageReference Include="NAudio.WinMM" Version="2.2.1" />
+    <ProjectReference Include="..\AudioMark.Core\AudioMark.Core.csproj" />
+    <Resource Include="..\..\assets\icon\AudioMark.ico" Link="AudioMark.ico" />
+  </ItemGroup>
+</Project>

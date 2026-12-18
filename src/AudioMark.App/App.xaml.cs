@@ -1,0 +1,132 @@
+using System.IO;
+using System.Reflection;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Threading;
+using AudioMark.Core;
+
+namespace AudioMark.App;
+
+public partial class App : Application
+{
+    public static AppSettings Settings { get; private set; } = new();
+    public static event Action? ThemeChanged;
+
+    public static string Version => Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0";
+    public static string BuildDate => Meta("BuildDate") ?? "неизвестно";
+    public static string BuildNumber => Meta("BuildNumber") ?? "неизвестно";
+
+    private static string? Meta(string key) => Assembly.GetExecutingAssembly()
+        .GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == key)?.Value;
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+        DispatcherUnhandledException += OnUnhandled;
+        Settings = AppSettings.Load();
+        ApplyTheme(Settings.Theme, false);
+        var w = new MainWindow();
+        MainWindow = w;
+        w.Show();
+        var file = e.Args.FirstOrDefault(a => !a.StartsWith("--") && File.Exists(a));
+        if (file is not null) w.OpenPathFromCommandLine(file);
+        int shots = Array.IndexOf(e.Args, "--shots");
+        if (shots >= 0 && shots + 1 < e.Args.Length)
+        {
+            var dir = e.Args[shots + 1];
+            w.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => _ = w.RunDevScenario(dir));
+        }
+    }
+
+    private void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)
+    {
+        e.Handled = true;
+        try
+        {
+            File.AppendAllText(Path.Combine(AppSettings.Dir, "errors.log"), $"{DateTime.Now:u}\n{e.Exception}\n\n");
+        }
+        catch { /* журнал недоступен */ }
+        Dialogs.Error(Current?.MainWindow, "Непредвиденная ошибка", e.Exception.Message + "\n\nРабота продолжается; рекомендуется сохранить проект.");
+    }
+
+    /// <summary>Темы оформления: ключ, название в меню.</summary>
+    public static readonly (string Key, string Title)[] Themes =
+    [
+        ("Coffee", "Кофе и терракота (тёмная)"),
+        ("Spruce", "Ель и янтарь (тёмная)"),
+        ("Midnight", "Полночь и лаванда (тёмная)"),
+        ("Claude", "Крем и терракота (светлая, в духе Claude)"),
+        ("Paper", "Бумага и чернила (светлая)"),
+    ];
+
+    public static void ApplyTheme(string name, bool notify = true)
+    {
+        if (!Themes.Any(t => t.Key == name)) name = "Coffee";
+        var dict = new ResourceDictionary { Source = new Uri($"Themes/{name}.xaml", UriKind.Relative) };
+        Current.Resources.MergedDictionaries[0] = dict;
+        Settings.Theme = name;
+        if (notify) ThemeChanged?.Invoke();
+    }
+}
+
+public sealed class AppSettings
+{
+    public string Theme { get; set; } = "Coffee";
+    public double SubtitleFontSize { get; set; } = 14;
+    public string? AudioDir { get; set; }
+    public string? TextDir { get; set; }
+    public string? LastOpenDir { get; set; }
+    public string? YoutubeDir { get; set; }
+    public EncodeSettings Encode { get; set; } = new();
+    public TextOptions Text { get; set; } = new();
+    public double Volume { get; set; } = 1.0;
+    public bool ShowTracksPanel { get; set; }
+    public List<string> Recent { get; set; } = new();
+    public double WindowWidth { get; set; } = 1500;
+    public double WindowHeight { get; set; } = 900;
+    public bool Maximized { get; set; }
+
+    public static string Dir
+    {
+        get
+        {
+            var d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AudioMark");
+            Directory.CreateDirectory(d);
+            return d;
+        }
+    }
+
+    private static string FilePath => Path.Combine(Dir, "settings.json");
+
+    public static string DefaultDocs
+    {
+        get => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "AudioMark");
+    }
+
+    public static AppSettings Load()
+    {
+        try
+        {
+            if (File.Exists(FilePath))
+                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new AppSettings();
+        }
+        catch { /* повреждённые настройки — используем значения по умолчанию */ }
+        return new AppSettings();
+    }
+
+    public void Save()
+    {
+        try
+        {
+            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch { /* не критично */ }
+    }
+
+    public void AddRecent(string path)
+    {
+        Recent.RemoveAll(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));
+        Recent.Insert(0, path);
+        if (Recent.Count > 10) Recent.RemoveRange(10, Recent.Count - 10);
+    }
+}

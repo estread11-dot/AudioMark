@@ -1,0 +1,32 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- Тёмная тема «Полночь и лаванда» -->
+    <SolidColorBrush x:Key="Bg" Color="#14131F"/>
+    <SolidColorBrush x:Key="Panel" Color="#1C1B2B"/>
+    <SolidColorBrush x:Key="PanelAlt" Color="#262439"/>
+    <SolidColorBrush x:Key="InputBg" Color="#0E0D17"/>
+    <SolidColorBrush x:Key="Border" Color="#3A3756"/>
+    <SolidColorBrush x:Key="Hover" Color="#302E48"/>
+    <SolidColorBrush x:Key="Pressed" Color="#3C3A5A"/>
+    <SolidColorBrush x:Key="Text" Color="#ECEAF8"/>
+    <SolidColorBrush x:Key="TextDim" Color="#A7A3C4"/>
+    <SolidColorBrush x:Key="Accent" Color="#8E7CF0"/>
+    <SolidColorBrush x:Key="AccentHover" Color="#A596F5"/>
+    <SolidColorBrush x:Key="AccentText" Color="#14131F"/>
+    <SolidColorBrush x:Key="Wave" Color="#B3A4FF"/>
+    <SolidColorBrush x:Key="WaveAxis" Color="#3A3560"/>
+    <SolidColorBrush x:Key="WaveBg" Color="#0D0C16"/>
+    <SolidColorBrush x:Key="LaneBg" Color="#181726"/>
+    <SolidColorBrush x:Key="Selection" Color="#5EE0B5"/>
+    <SolidColorBrush x:Key="SelectionFill" Color="#385EE0B5"/>
+    <SolidColorBrush x:Key="CursorLine" Color="#F4F2FF"/>
+    <SolidColorBrush x:Key="Playhead" Color="#FF9ECF"/>
+    <SolidColorBrush x:Key="CueBg" Color="#262439"/>
+    <SolidColorBrush x:Key="CueBorder" Color="#48446B"/>
+    <SolidColorBrush x:Key="CueCurrent" Color="#3A2F5E"/>
+    <SolidColorBrush x:Key="CueSelected" Color="#1D4A40"/>
+    <SolidColorBrush x:Key="Review" Color="#FF7A7A"/>
+    <SolidColorBrush x:Key="MarkerBrush" Color="#FFCB7A"/>
+    <SolidColorBrush x:Key="SearchHit" Color="#FFE08A"/>
+    <SolidColorBrush x:Key="SplitLine" Color="#5D5888"/>
+</ResourceDictionary>
