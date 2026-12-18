@@ -18,6 +18,8 @@ int ytArg = Array.IndexOf(args, "--yt");
 if (ytArg >= 0)
 {
     // Проверка получения сведений по ссылке (только метаданные, без скачивания).
+    Console.WriteLine("  в PATH для yt-dlp нет ссылок-переходов: " + !YtDlp.SafePath().Split(';').Any(p => new DirectoryInfo(p).Attributes.HasFlag(FileAttributes.ReparsePoint)) +
+                      "; папка Codex исключена: " + !YtDlp.SafePath().Contains("Codex", StringComparison.OrdinalIgnoreCase));
     var yi = await YtDlp.FetchInfoAsync(args[ytArg + 1], default);
     Console.WriteLine($"{yi.Title} · {yi.Uploader} · {TimeFmt.Hms(yi.Duration)}");
     foreach (var f in yi.AudioFormats.Take(6)) Console.WriteLine("  " + f);

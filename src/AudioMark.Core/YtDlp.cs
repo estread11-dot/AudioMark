@@ -47,7 +47,39 @@ public static partial class YtDlp
     [GeneratedRegex(@"AMPROG\s+([\d.]+)%\s*(\S*)")]
     private static partial Regex ProgressRx();
 
-    private static readonly Dictionary<string, string> Env = new() { ["PYTHONIOENCODING"] = "utf-8", ["PYTHONUTF8"] = "1" };
+    private static Dictionary<string, string> Env => new() { ["PYTHONIOENCODING"] = "utf-8", ["PYTHONUTF8"] = "1", ["PATH"] = SafePath() };
+
+    /// <summary>
+    /// PATH для yt-dlp без проблемных папок. yt-dlp просматривает все папки из PATH и падает
+    /// (WinError 448), если среди них есть ссылка-переход (junction), созданная другой программой,
+    /// поэтому такие, а также несуществующие и недоступные папки исключаются. PATH пользователя не изменяется.
+    /// </summary>
+    public static string SafePath()
+    {
+        var keep = new List<string>();
+        try { keep.Add(Path.GetDirectoryName(Tools.Ffmpeg)!); } catch (FileNotFoundException) { /* без FFmpeg */ }
+        foreach (var raw in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var dir = raw.Trim().Trim('"');
+            try
+            {
+                var di = new DirectoryInfo(dir);
+                if (!di.Exists || HasReparsePoint(di)) continue;
+                using var e = di.EnumerateFileSystemInfos().GetEnumerator();
+                e.MoveNext(); // проверка доступности
+                if (!keep.Contains(di.FullName, StringComparer.OrdinalIgnoreCase)) keep.Add(di.FullName);
+            }
+            catch { /* недоступная или некорректная папка — пропускаем */ }
+        }
+        return string.Join(Path.PathSeparator, keep);
+    }
+
+    private static bool HasReparsePoint(DirectoryInfo di)
+    {
+        for (var d = di; d is not null; d = d.Parent)
+            if (d.Attributes.HasFlag(FileAttributes.ReparsePoint)) return true;
+        return false;
+    }
 
     private static string Exe => Tools.YtDlp ?? throw new FileNotFoundException(
         "Не найден yt-dlp.exe. Положите yt-dlp.exe в папку tools рядом с AudioMark.exe или установите yt-dlp так, чтобы он был доступен в PATH.");
@@ -88,7 +120,8 @@ public static partial class YtDlp
         info.AudioFormats.Sort((a, b) =>
         {
             // сначала обычные (моно/стерео, без DRC) дорожки M4A, затем по убыванию битрейта
-            static int Rank(YtFormat f) => (f.Note.Contains("объёмный") ? 4 : 0) + (f.Note.Contains("DRC") ? 2 : 0) + (f.Ext == "m4a" ? 0 : 1);
+            // По умолчанию — лучшее качество M4A: обычная (моно/стерео) дорожка AAC с наибольшим битрейтом.
+            static int Rank(YtFormat f) => (f.Note.Contains("объёмный") ? 8 : 0) + (f.Note.Contains("DRC") ? 4 : 0) + (f.Ext == "m4a" ? 0 : 2) + (f.Codec == "mp4a" ? 0 : 1);
             int c = Rank(a).CompareTo(Rank(b));
             return c != 0 ? c : b.AbrKbps.CompareTo(a.AbrKbps);
         });

@@ -175,7 +175,10 @@ public sealed class YoutubeDialog : ThemedWindow
     private readonly TextBlock _subs = Ui.Text("", 13);
     private readonly TextBlock _status = Ui.Text("", 12.5, true);
     private readonly ProgressBar _bar = new() { Minimum = 0, Maximum = 1, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 8, 0, 0) };
-    private readonly CheckBox _allowed = new() { Content = "Подтверждаю: этот материал разрешено скачивать (собственная запись, открытая лицензия или согласие автора)" };
+    private readonly CheckBox _allowed = new()
+    {
+        Content = new TextBlock { Text = "Подтверждаю: этот материал разрешено скачивать (собственная запись, открытая лицензия или согласие автора)", TextWrapping = TextWrapping.Wrap, MaxWidth = 590 }
+    };
     private readonly Button _fetch, _download;
     private CancellationTokenSource? _cts;
     private YtInfo? _yt;
@@ -247,7 +250,8 @@ public sealed class YoutubeDialog : ThemedWindow
             if (info.AudioFormats.Count == 0) throw new InvalidOperationException("По ссылке не найдено отдельных звуковых дорожек.");
             _yt = info;
             _info.Text = $"{info.Title}\n{info.Uploader} · {TimeFmt.Hms(info.Duration)}";
-            foreach (var f in info.AudioFormats) _formats.Items.Add(f);
+            foreach (var f in info.AudioFormats)
+                _formats.Items.Add(new ComboBoxItem { Content = f + (_formats.Items.Count == 0 ? "  — лучшее качество" : ""), Tag = f });
             _formats.SelectedIndex = 0;
             _formats.IsEnabled = true;
             _subs.Text = info.SubtitleSummary;
@@ -265,7 +269,7 @@ public sealed class YoutubeDialog : ThemedWindow
 
     private async void Download()
     {
-        if (_yt is null || _formats.SelectedItem is not YtFormat fmt) return;
+        if (_yt is null || (_formats.SelectedItem as ComboBoxItem)?.Tag is not YtFormat fmt) return;
         var dir = _dir.Text.Trim();
         if (dir.Length == 0) return;
         _cts = new CancellationTokenSource();
