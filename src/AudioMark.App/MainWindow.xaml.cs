@@ -108,6 +108,7 @@ public partial class MainWindow : Window
         Closing += OnClosing;
         SetDocument(null);
         SetStatus("Откройте аудио- или видеофайл (Ctrl+O) либо перетащите его в окно.");
+        Loaded += (_, _) => StartAutoUpdate();
     }
 
     // ================= Команды =================
@@ -234,6 +235,8 @@ public partial class MainWindow : Window
         Add("help", "Инструкция", OpenManual, null, "info", null, null, (Key.F1, N));
         Add("journal", "Журнал операций…", ShowJournal, HasDoc);
         Add("clearCache", "Очистить кеш волны…", ClearCache, Idle);
+        Add("checkUpdate", "Проверить обновления…", () => CheckUpdatesManually(), null);
+        Add("autoUpdate", "Обновлять автоматически", () => { App.Settings.AutoUpdate = !App.Settings.AutoUpdate; App.Settings.Save(); Notify(App.Settings.AutoUpdate ? "Автообновление включено: новые версии с GitHub скачиваются сами и устанавливаются при закрытии программы." : "Автообновление выключено. Проверить вручную: «Справка → Проверить обновления»."); }, null, null, null, () => App.Settings.AutoUpdate);
         Add("about", "О программе", () => new AboutDialog(this).ShowDialog());
 
         bool HasDocAny() => _doc is not null;
@@ -250,7 +253,7 @@ public partial class MainWindow : Window
             ("_Вид", ["toolSelect", "toolScissors", "toolZoom", "-", "zoomIn", "zoomOut", "zoomSel", "zoomAll", "-", "waveAuto", "waveUp", "waveDown", "subsReset", "-", "tracksPanel", "-", "themeCoffee", "themeSpruce", "themeMidnight", "themeClaude", "themePaper"]),
             ("В_оспроизведение", ["play", "playSel", "stop", "loop", "-", "home", "end", "back1", "fwd1", "back5", "fwd5", "prevCue", "nextCue"]),
             ("_Звук", ["effects"]),
-            ("_Справка", ["help", "journal", "clearCache", "-", "about"]),
+            ("_Справка", ["help", "journal", "clearCache", "-", "checkUpdate", "autoUpdate", "-", "about"]),
         ];
         _cmds["importSubs2"] = _cmds["importSubs"];
         foreach (var (title, ids) in menus)
@@ -826,5 +829,6 @@ public partial class MainWindow : Window
         if (WindowState == WindowState.Normal) { s.WindowWidth = Width; s.WindowHeight = Height; }
         s.Save();
         _doc?.Dispose();
+        LaunchPendingUpdate(relaunch: false);
     }
 }

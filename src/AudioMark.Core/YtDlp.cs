@@ -203,6 +203,29 @@ public static partial class YtDlp
         static double D(JsonElement e, string n) => e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0;
     }
 
+    private static readonly string[] AudioExtensions = [".m4a", ".webm", ".opus", ".mp4", ".mp3", ".ogg", ".aac", ".mka", ".mkv", ".flac", ".wav"];
+
+    /// <summary>
+    /// Выбирает скачанную звуковую дорожку среди файлов папки загрузки. Рядом могут лежать проект (.amproj),
+    /// расшифровки, ссылка и экспортированные файлы — они звуком не считаются.
+    /// </summary>
+    public static string? PickAudio(IEnumerable<string> files) =>
+        files.Where(f => AudioExtensions.Contains(Path.GetExtension(f).ToLowerInvariant()))
+             .OrderBy(f => Array.IndexOf(AudioExtensions, Path.GetExtension(f).ToLowerInvariant()))
+             .FirstOrDefault();
+
+    /// <summary>
+    /// Выбирает субтитры, скачанные с YouTube (имя.ru.vtt, имя.ru-orig.vtt…). Собственные расшифровки программы
+    /// (имя.parakeet.srt, имя.gigaam.srt) субтитрами YouTube не считаются.
+    /// </summary>
+    public static string? PickSubtitle(IEnumerable<string> files) =>
+        files.FirstOrDefault(f =>
+        {
+            if (Path.GetExtension(f).ToLowerInvariant() is not (".vtt" or ".srt")) return false;
+            string inner = Path.GetExtension(Path.GetFileNameWithoutExtension(f)).ToLowerInvariant();
+            return inner is not (".parakeet" or ".gigaam" or ".whisper");
+        });
+
     /// <summary>Ссылка, по которой был загружен файл (сохраняется рядом со звуком), или null.</summary>
     public static string? SavedUrlFor(string audioPath)
     {
@@ -221,7 +244,7 @@ public static partial class YtDlp
     public static async Task<(string? Path, SubtitleKind Kind, string? Warning)> DownloadSubtitlesAsync(YtInfo info, string dir, string stem,
         IProgress<OpProgress>? progress, CancellationToken ct)
     {
-        string? FindSub() => Directory.GetFiles(dir, stem + ".*").FirstOrDefault(f => System.IO.Path.GetExtension(f).ToLowerInvariant() is ".vtt" or ".srt");
+        string? FindSub() => PickSubtitle(Directory.GetFiles(dir, stem + ".*"));
         var kind = info.BestSubtitleKind;
         string? sub = FindSub();
         if (sub is not null || kind == SubtitleKind.None) return (sub, sub is null ? SubtitleKind.None : kind, null);
@@ -267,9 +290,7 @@ public static partial class YtDlp
             "--ffmpeg-location", Path.GetDirectoryName(Tools.Ffmpeg)!,
             "-o", Path.Combine(dir, stem.Replace("%", "%%") + ".%(ext)s")
         };
-        string[] subExt = [".vtt", ".srt", ".srv3", ".json3", ".ttml", ".txt"];
-        string? FindAudio() => Directory.GetFiles(dir, stem + ".*").FirstOrDefault(f =>
-            !subExt.Contains(Path.GetExtension(f).ToLowerInvariant()) && !f.EndsWith(".part") && !f.EndsWith(".ytdl"));
+        string? FindAudio() => PickAudio(Directory.GetFiles(dir, stem + ".*"));
         // Шаг 1: только звук. Сбой при получении субтитров не должен мешать загрузке звука.
         progress?.Report(new OpProgress(0, "Загрузка звуковой дорожки"));
         var audioArgs = new List<string>(common) { "-f", format.Id, "--progress-template", "download:AMPROG %(progress._percent_str)s %(progress._eta_str)s", info.Url };

@@ -1,5 +1,7 @@
 ﻿; Установщик AudioMark (Inno Setup 6). Сборка: build.ps1
-#define AppVersion "1.2.0"
+#ifndef AppVersion
+  #define AppVersion "1.3.0"
+#endif
 
 [Setup]
 AppId={{8C2F4E1A-5B7D-4A9E-9C31-7E2D6F0A41B5}
@@ -19,7 +21,10 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
 OutputDir=..\dist
-OutputBaseFilename=Setup
+#ifndef OutName
+  #define OutName "Setup"
+#endif
+OutputBaseFilename={#OutName}
 SetupIconFile=..\assets\icon\AudioMark.ico
 UninstallDisplayIcon={app}\AudioMark.exe
 UninstallDisplayName=AudioMark
@@ -57,6 +62,8 @@ Root: HKA; Subkey: "Software\Classes\AudioMark.Project\shell\open\command"; Valu
 
 [Run]
 Filename: "{app}\AudioMark.exe"; Description: "Запустить AudioMark"; Flags: nowait postinstall skipifsilent
+; после обновления «Установить сейчас» программа запускается снова (установщик вызван с /RELAUNCH=1)
+Filename: "{app}\AudioMark.exe"; Flags: nowait; Check: WantsRelaunch
 Filename: "{app}\docs\Инструкция.html"; Description: "Открыть инструкцию"; Flags: nowait postinstall skipifsilent shellexec unchecked
 
 [UninstallDelete]
@@ -64,6 +71,11 @@ Filename: "{app}\docs\Инструкция.html"; Description: "Открыть �
 Type: filesandordirs; Name: "{localappdata}\AudioMark\cache"
 
 [Code]
+function WantsRelaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if CurPageID = wpFinished then

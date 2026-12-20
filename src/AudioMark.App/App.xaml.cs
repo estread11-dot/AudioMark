@@ -13,6 +13,9 @@ public partial class App : Application
     public static event Action? ThemeChanged;
 
     public static string Version => Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0";
+    /// <summary>Программа установлена установщиком (рядом лежит деинсталлятор), а не запущена из папки сборки.</summary>
+    public static bool IsInstalled => File.Exists(Path.Combine(AppContext.BaseDirectory, "unins000.exe"));
+
     public static string BuildDate => Meta("BuildDate") ?? "неизвестно";
     public static string BuildNumber => Meta("BuildNumber") ?? "неизвестно";
 
@@ -95,6 +98,8 @@ public sealed class AppSettings
     /// <summary>Локальная модель для разметки вопросов: «сервер|имя».</summary>
     public string? AiModel { get; set; }
     public string? SpeechEngine { get; set; }
+    /// <summary>Проверять обновления на GitHub при запуске и устанавливать их при закрытии программы.</summary>
+    public bool AutoUpdate { get; set; } = true;
 
     /// <param name="forUse">true — перед загрузкой: для входа в окне программы создаётся временный файл (удаляйте через YoutubeAuthStore.CleanupTemp).</param>
     public void ApplyYoutubeAuth(bool forUse = false)

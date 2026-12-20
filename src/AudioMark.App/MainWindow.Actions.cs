@@ -96,6 +96,8 @@ public partial class MainWindow
 
     private async Task OpenMedia(string path, string? subtitles, SubtitleKind kind)
     {
+        // файл проекта никогда не открывается как звук, откуда бы ни пришёл путь
+        if (Path.GetExtension(path).Equals(Document.ProjectExtension, StringComparison.OrdinalIgnoreCase)) { await OpenProject(path); return; }
         StopPlayback();
         Document? doc = null;
         var sw = Stopwatch.StartNew();

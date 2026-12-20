@@ -367,6 +367,38 @@ Section("7г. Разметка вопросов: подготовка текст
     Check(stB.GetTracks()[0].End == 120L * R && stB.GetTracks()[1].Start == 120L * R, "Общая граница двух отрезков двигается целиком");
 }
 
+// ---------- 7д ----------
+Section("7д. Повторный импорт по ссылке: проект и расшифровки рядом со звуком не принимаются за скачанное");
+{
+    string[] folder = [@"D:\x\Доклад.amproj", @"D:\x\Доклад.gigaam.srt", @"D:\x\Доклад.m4a", @"D:\x\Доклад.parakeet.srt", @"D:\x\Доклад.ru-orig.vtt", @"D:\x\Доклад.url.txt", @"D:\x\Доклад.m4a.part"];
+    Check(YtDlp.PickAudio(folder) == @"D:\x\Доклад.m4a", "Звук — именно .m4a, а не файл проекта", YtDlp.PickAudio(folder));
+    Check(YtDlp.PickSubtitle(folder) == @"D:\x\Доклад.ru-orig.vtt", "Субтитры YouTube — .ru-orig.vtt, а не собственная расшифровка", YtDlp.PickSubtitle(folder));
+    Check(YtDlp.PickAudio([@"D:\x\Доклад.amproj", @"D:\x\Доклад.url.txt"]) is null && YtDlp.PickSubtitle([@"D:\x\Доклад.parakeet.srt"]) is null, "Если звука или субтитров YouTube нет — так и сообщается");
+    Check(YtDlp.PickAudio([@"D:\x\Доклад.webm", @"D:\x\Доклад.m4a"]) == @"D:\x\Доклад.m4a", "Из нескольких звуковых файлов выбирается M4A");
+}
+
+// ---------- 7е ----------
+Section("7е. Автообновление: разбор ответа GitHub и проверка скачанного файла");
+{
+    string rel(string tag, string url, bool draft = false, bool pre = false, string name = "Setup.exe") =>
+        $$"""{"tag_name":"{{tag}}","draft":{{(draft ? "true" : "false")}},"prerelease":{{(pre ? "true" : "false")}},"body":"Что нового","assets":[{"name":"{{name}}","size":5,"digest":"sha256:2CF24DBA5FB0A30E26E83B2AC5B9E29E1B161E5C1FA7425E73043362938B9824","browser_download_url":"{{url}}"}]}""";
+    string good = "https://github.com/estread11-dot/AudioMark/releases/download/v9.9.9/Setup.exe";
+    var u = Updater.ParseRelease(rel("v9.9.9", good));
+    Check(u is { Size: 5 } && u.Version == new Version(9, 9, 9) && u.Sha256 is not null && u.Notes == "Что нового", "Релиз с установщиком разобран: версия, размер, контрольная сумма");
+    Check(Updater.ParseRelease(rel("v9.9.9", "https://example.com/Setup.exe")) is null, "Установщик с постороннего адреса отвергается");
+    Check(Updater.ParseRelease(rel("v9.9.9", "https://github.com/someone-else/AudioMark/releases/download/v9.9.9/Setup.exe")) is null, "Установщик из чужого репозитория отвергается");
+    Check(Updater.ParseRelease(rel("v9.9.9", good, draft: true)) is null && Updater.ParseRelease(rel("v9.9.9", good, pre: true)) is null && Updater.ParseRelease(rel("v9.9.9", good, name: "Other.exe")) is null && Updater.ParseRelease(rel("мусор", good)) is null,
+        "Черновики, предварительные версии, релизы без Setup.exe и без номера версии пропускаются");
+    Check(Updater.ParseVersion("v1.3.0") == new Version(1, 3, 0) && Updater.ParseVersion("1.2") == new Version(1, 2, 0) && new Version(1, 3, 0) > new Version(1, 2, 9) && !(new Version(1, 3, 0) > new Version(1, 3, 0)), "Сравнение версий: 1.3.0 новее 1.2.9 и не новее самой себя");
+    string f = Path.Combine(outDir, "upd.bin");
+    File.WriteAllText(f, "hello", new UTF8Encoding(false));
+    Check(await Updater.VerifyAsync(f, u!, default), "Файл с верным размером и суммой принимается");
+    File.WriteAllText(f, "hellO", new UTF8Encoding(false));
+    Check(!await Updater.VerifyAsync(f, u!, default), "Файл того же размера с другой суммой отвергается");
+    File.WriteAllText(f, "hello!", new UTF8Encoding(false));
+    Check(!await Updater.VerifyAsync(f, u!, default), "Файл другого размера отвергается");
+}
+
 // ---------- 8 ----------
 Section("8. Ошибка или отмена экспорта не приводит к потере фрагмента");
 {
