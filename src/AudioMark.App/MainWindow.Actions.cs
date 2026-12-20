@@ -94,7 +94,7 @@ public partial class MainWindow
         else await OpenMedia(path, null, SubtitleKind.None);
     }
 
-    private async Task OpenMedia(string path, string? subtitles, SubtitleKind kind)
+    private async Task OpenMedia(string path, string? subtitles, SubtitleKind kind, bool findSidecar = true)
     {
         // файл проекта никогда не открывается как звук, откуда бы ни пришёл путь
         if (Path.GetExtension(path).Equals(Document.ProjectExtension, StringComparison.OrdinalIgnoreCase)) { await OpenProject(path); return; }
@@ -103,7 +103,7 @@ public partial class MainWindow
         var sw = Stopwatch.StartNew();
         bool ok = await RunOp("Импорт: " + Path.GetFileName(path), async (p, ct) =>
         {
-            doc = await Task.Run(() => Document.ImportAsync(path, subtitles, kind, p, ct), ct);
+            doc = await Task.Run(() => Document.ImportAsync(path, subtitles, kind, p, ct, findSidecar), ct);
         });
         if (!ok || doc is null) return;
         SetDocument(doc);
@@ -158,7 +158,8 @@ public partial class MainWindow
         dlg.ShowDialog();
         App.Settings.Save();
         if (dlg.Result is not { } r) return;
-        await OpenMedia(r.AudioPath, r.SubtitlePath, r.Kind);
+        // без галочки «Скачать также субтитры YouTube» запись открывается без текста, даже если рядом лежит старый файл субтитров
+        await OpenMedia(r.AudioPath, r.SubtitlePath, r.Kind, findSidecar: App.Settings.YoutubeSubtitles);
         if (r.Warning is not null) Dialogs.Info(this, "Импорт по ссылке", "Звук загружен и открыт.\n\n" + r.Warning);
     }
 
@@ -256,8 +257,23 @@ public partial class MainWindow
             StopPlayback();
             _doc.Apply(EditEngine.UpdateCueTexts(_doc.State, edits), $"Правка текста: {edits.Count} репл.");
             return true;
+        },
+        RecognizeMissing = () => string.Join("; ", Transcriber.Missing(CurrentSpeechEngine())),
+        Recognize = async (x, y, progress, ct) =>
+        {
+            if (_doc is null) return 0;
+            var doc = _doc;
+            var state = doc.State;
+            var engine = CurrentSpeechEngine();
+            var raw = await Task.Run(() => doc.RecognizeRangeAsync(state, x, y, engine, progress, ct), ct);
+            if (!ReferenceEquals(doc, _doc) || !ReferenceEquals(state, doc.State)) throw new InvalidOperationException("Проект изменился во время распознавания — повторите.");
+            return doc.ApplyRecognized(x, y, raw);
         }
     };
+
+    /// <summary>Модель распознавания из настроек (по умолчанию Parakeet TDT 0.6B v3).</summary>
+    private static SpeechEngine CurrentSpeechEngine() =>
+        Transcriber.Engines.FirstOrDefault(e => e.Key == App.Settings.SpeechEngine) ?? Transcriber.Engines[0];
 
     private bool SaveProject(bool saveAs)
     {

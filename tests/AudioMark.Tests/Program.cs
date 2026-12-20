@@ -58,6 +58,27 @@ if (wlArg >= 0)
     Console.WriteLine($"в библиотеке: {libW.Count}; точное время слов: {libW[0].HasWordTimings}; первые слова: {string.Join(" ", libW[0].Cues.SelectMany(c => c.WordsOrEstimate()).Take(6).Select(w => $"{w.Text}@{w.Time:0.00}"))}");
     return 0;
 }
+int rrArg = Array.IndexOf(args, "--asr-range");
+if (rrArg >= 0)
+{
+    // Сквозная проверка: распознаётся только участок записи, текст со временем слов ложится на этот участок проекта.
+    string wavR = args[rrArg + 1];
+    double fromR = double.Parse(args[rrArg + 2], System.Globalization.CultureInfo.InvariantCulture), toR = double.Parse(args[rrArg + 3], System.Globalization.CultureInfo.InvariantCulture);
+    AudioCache.Root = Path.Combine(Path.GetTempPath(), "audiomark-asr-range-cache");
+    string exeR = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "AudioMark.App", "bin", "Debug", "net10.0-windows", "transcriber", Transcriber.ExeName);
+    if (File.Exists(exeR)) Transcriber.ExeOverride = Path.GetFullPath(exeR);
+    using var dR = await Document.ImportAsync(wavR, null, SubtitleKind.None, null, default);
+    int rR = dR.SampleRate;
+    long aR = (long)(fromR * rR), bR = Math.Min(dR.State.Length, (long)(toR * rR));
+    var swR = System.Diagnostics.Stopwatch.StartNew();
+    var rawR = await dR.RecognizeRangeAsync(dR.State, aR, bR, Transcriber.Engines[0], null, default);
+    dR.ApplyRecognized(aR, bR, rawR);
+    Console.WriteLine($"участок {fromR}–{toR} с распознан за {swR.Elapsed.TotalSeconds:0.0} с; реплик: {dR.State.Cues.Length}; все в участке: {dR.State.Cues.All(c => c.Start >= aR && c.End <= bR)}; у всех время слов: {dR.State.Cues.All(c => c.Words is { Count: > 0 })}");
+    foreach (var c in dR.State.Cues) Console.WriteLine($"  {TimeFmt.HmsMs(dR.ToSec(c.Start))} {c.Text}  [{string.Join(" ", c.Words!.Take(3).Select(w => $"{w.Text}@{dR.ToSec(c.Start + w.Offset):0.00}"))} …]");
+    dR.Undo();
+    Console.WriteLine($"после Ctrl+Z реплик: {dR.State.Cues.Length}");
+    return 0;
+}
 int asrArg = Array.IndexOf(args, "--asr");
 if (asrArg >= 0)
 {
@@ -506,10 +527,31 @@ Section("7и. Время каждого слова: от субтитров и �
     Check(clipW.Cues.Single() is { Text: "два три", Start: 0 }, "Копирование участка берёт только его слова");
     var moved = EditEngine.Delete(sw0, 0, 5L * R).Cues.Single();
     Check(moved.Start == 5L * R && moved.Text == cw.Text && ReferenceEquals(moved.Words, cw.Words), "Простой сдвиг реплики не трогает время слов");
-    Check(EditEngine.UpdateCue(sw0, 1, cw.Start, cw.End, "раз два три пять", false).Cues[0].Words is null && EditEngine.UpdateCue(sw0, 1, cw.Start, cw.End, cw.Text, true).Cues[0].Words is not null,
-        "Ручная правка текста сбрасывает время слов (подсветка станет приблизительной), пометка — нет");
+    Check(EditEngine.UpdateCue(sw0, 1, cw.Start, cw.End, "раз два три пять", false).Cues[0].Words is { Count: 4 } && EditEngine.UpdateCue(sw0, 1, cw.Start + R, cw.End, cw.Text, false).Cues[0].Words is null && EditEngine.UpdateCue(sw0, 1, cw.Start, cw.End, cw.Text, true).Cues[0].Words is not null,
+        "Ручная правка текста переносит время слов на новый текст; сдвиг начала реплики его сбрасывает, пометка — нет");
     var noW = new EditState([new Segment(0, 60L * R)], [cw with { Words = null }], [], "Трек 1", 2);
     Check(EditEngine.Delete(noW, 11L * R, 13L * R).Cues.Single() is { NeedsReview: true, Text: "раз два три четыре" }, "Без времени слов по-прежнему: текст целиком и пометка для проверки");
+
+    // правка текста не должна ломать время слов
+    var w5 = new List<CueWord> { new(0, "раз"), new(R, "два"), new(2L * R, "три"), new(3L * R, "четыре"), new(4L * R, "пять") };
+    var e1 = EditEngine.RealignWords(w5, "Раз, два, три, четыре, пять.", 5L * R)!;
+    Check(e1.Count == 5 && e1.Select(w => w.Offset).SequenceEqual(w5.Select(w => w.Offset)) && e1[0].Text == "Раз," && e1[4].Text == "пять.", "Правка знаков и регистра: время всех слов сохранено");
+    var e2 = EditEngine.RealignWords(w5, "раз два тридцать четыре пять", 5L * R)!;
+    Check(e2.Count == 5 && e2[1].Offset == R && e2[3].Offset == 3L * R && e2[2].Offset > R && e2[2].Offset < 3L * R, "Заменено одно слово: соседние сохранили время, новое встало между ними", string.Join(" ", e2.Select(w => w.Offset / (double)R)));
+    var e3 = EditEngine.RealignWords(w5, "раз два и ещё вот три четыре", 5L * R)!;
+    Check(e3.Count == 7 && e3[5].Offset == 2L * R && e3[6].Offset == 3L * R && e3.Zip(e3.Skip(1), (x, y) => y.Offset > x.Offset).All(v => v), "Вставка слов и удаление последнего: порядок времени не нарушен", string.Join(" ", e3.Select(w => w.Offset / (double)R)));
+    var e4 = EditEngine.RealignWords(w5, "совсем другой текст", 5L * R)!;
+    Check(e4.Count == 3 && e4.Zip(e4.Skip(1), (x, y) => y.Offset > x.Offset).All(v => v) && e4[^1].Offset < 5L * R && EditEngine.RealignWords(null, "а б", R) is null, "Полностью новый текст распределяется по длине реплики; без времени слов оно не выдумывается");
+    var stE = new EditState([new Segment(0, 60L * R)], [new Cue(1, 10L * R, 15L * R, "раз два три четыре пять", false, w5)], [], "Трек 1", 2);
+    var stE2 = EditEngine.UpdateCueTexts(stE, new Dictionary<int, string> { [1] = "Раз, два, три, четыре, пять!" });
+    Check(stE2.Cues[0].Words is { Count: 5 } && stE2.Cues[0].Words![2].Offset == 2L * R && EditEngine.UpdateCue(stE, 1, 10L * R, 15L * R, "раз два три", false).Cues[0].Words is { Count: 3 }, "Правка в окне отрезка и в окне реплики сохраняет время слов");
+
+    // распознанный текст кладётся только на свой участок
+    var stR = new EditState([new Segment(0, 100L * R)], [new Cue(1, 5L * R, 9L * R, "до"), new Cue(2, 21L * R, 24L * R, "старое"), new Cue(3, 50L * R, 52L * R, "после")], [], "Трек 1", 4);
+    var rec = new List<RawCue> { new(0.5, 3.0, "Первая фраза.", [new RawWord(0.5, "Первая"), new RawWord(1.5, "фраза.")]), new(4.0, 9.5, "Вторая.", [new RawWord(4.0, "Вторая.")]) };
+    var stR2 = EditEngine.ReplaceCuesInRange(stR, 20L * R, 30L * R, rec, R);
+    Check(stR2.Cues.Length == 4 && stR2.Cues.Select(c => c.Text).SequenceEqual(["до", "Первая фраза.", "Вторая.", "после"]) && stR2.Cues[1].Start == 20L * R + R / 2 && stR2.Cues[1].Words![1].Offset == R && stR2.Cues[2].End == 29L * R + R / 2 && stR2.Cues.Select(c => c.Id).Distinct().Count() == 4,
+        "Распознанный текст заменяет реплики только внутри отрезка и ложится на время монтажной шкалы");
 
     string wl = Path.Combine(outDir, "Слова");
     var planW = FragmentSaver.Plan(sw0, R, 9L * R, 15L * R, "Счёт", "Проверка", wl, wl, enc, new TextOptions { Txt = true, Vtt = true, Zip = true }, SubtitleKind.Manual);

@@ -179,6 +179,7 @@ public sealed class YoutubeDialog : ThemedWindow
     {
         Content = new TextBlock { Text = "Подтверждаю: этот материал разрешено скачивать (собственная запись, открытая лицензия, согласие автора или доступ по моей подписке)", TextWrapping = TextWrapping.Wrap, MaxWidth = 590 }
     };
+    private readonly CheckBox _withSubs = new() { Content = "Скачать также субтитры YouTube" };
     private readonly Button _fetch, _download;
     private CancellationTokenSource? _cts;
     private YtInfo? _yt;
@@ -189,7 +190,7 @@ public sealed class YoutubeDialog : ThemedWindow
     {
         SetupDialog(owner, "Импорт по ссылке", 680);
         var body = new StackPanel();
-        body.Children.Add(Ui.Text("Программа получает звуковую дорожку и русские субтитры (авторские — в приоритете, автоматические — с пометкой). Звук сохраняется как есть, без перекодирования.", 12.5, true).Margin(0, 0, 0, 10));
+        body.Children.Add(Ui.Text("Программа получает звуковую дорожку; звук сохраняется как есть, без перекодирования. Текст отмеченных отрезков распознаётся в самой программе, субтитры YouTube — по желанию.", 12.5, true).Margin(0, 0, 0, 10));
         var g = new Grid();
         g.ColumnDefinitions.Add(new ColumnDefinition());
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -199,7 +200,10 @@ public sealed class YoutubeDialog : ThemedWindow
         body.Children.Add(Ui.Row("Ссылка", g, 110));
         body.Children.Add(_info.Margin(110, 8, 0, 8));
         body.Children.Add(Ui.Row("Качество звука", _formats, 110));
-        body.Children.Add(_subs.Margin(110, 8, 0, 8));
+        body.Children.Add(_subs.Margin(110, 8, 0, 4));
+        _withSubs.IsChecked = App.Settings.YoutubeSubtitles;
+        _withSubs.ToolTip = "Обычно не нужно: текст отмеченного отрезка программа распознаёт сама (точнее и со временем каждого слова)";
+        body.Children.Add(_withSubs.Margin(110, 0, 0, 8));
         var (fp, fb) = Ui.FolderPicker(App.Settings.YoutubeDir ?? Path.Combine(AppSettings.DefaultDocs, "Импорт"), this);
         _dir = fb;
         body.Children.Add(Ui.Row("Сохранить в", fp, 110));
@@ -320,8 +324,10 @@ public sealed class YoutubeDialog : ThemedWindow
         try
         {
             App.Settings.YoutubeDir = dir;
+            bool withSubs = _withSubs.IsChecked == true;
+            App.Settings.YoutubeSubtitles = withSubs;
             var yt = _yt;
-            Result = await Task.Run(() => YtDlp.DownloadAsync(yt, fmt, dir, progress, _cts.Token));
+            Result = await Task.Run(() => YtDlp.DownloadAsync(yt, fmt, dir, progress, _cts.Token, withSubs));
             Close();
         }
         catch (OperationCanceledException) { _status.Text = "Загрузка отменена."; }

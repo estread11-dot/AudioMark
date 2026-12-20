@@ -78,6 +78,29 @@ public sealed class Document : IDisposable
     public long ToFrames(double seconds) => (long)Math.Round(seconds * SampleRate);
 
     /// <summary>Применяет правку как одну операцию истории (звук и текст вместе).</summary>
+    /// <summary>
+    /// Распознаёт речь на участке [a, b) монтажной шкалы (фоновая работа, документ не меняется).
+    /// Результат применяется вызовом <see cref="ApplyRecognized"/>.
+    /// </summary>
+    public async Task<List<RawCue>> RecognizeRangeAsync(EditState state, long a, long b, SpeechEngine engine, IProgress<OpProgress>? progress, CancellationToken ct)
+    {
+        string wav = Path.Combine(Audio.CacheDir, $"range-{Guid.NewGuid().ToString("N")[..8]}.wav");
+        try
+        {
+            progress?.Report(new OpProgress(0, "Подготовка отрезка"));
+            await Exporter.EncodeAsync(state, Pcm, a, b, new EncodeSettings { Format = AudioFormat.Wav }, null, wav, null, null, ct).ConfigureAwait(false);
+            return await Transcriber.RecognizeAsync(wav, 0, engine, Audio.CacheDir, progress, ct).ConfigureAwait(false);
+        }
+        finally { Exporter.TryDelete(wav); }
+    }
+
+    /// <summary>Кладёт распознанный текст на участок [a, b); отменяется одним Ctrl+Z.</summary>
+    public int ApplyRecognized(long a, long b, IReadOnlyList<RawCue> recognized)
+    {
+        Apply(EditEngine.ReplaceCuesInRange(State, a, b, recognized, SampleRate), "Распознавание текста отрезка");
+        return recognized.Count;
+    }
+
     public bool Apply(EditState newState, string name)
     {
         if (ReferenceEquals(newState, State)) return false;
@@ -109,13 +132,14 @@ public sealed class Document : IDisposable
     public void MarkDirty() { Dirty = true; Changed?.Invoke(); }
 
     public static async Task<Document> ImportAsync(string mediaPath, string? subtitlePath, SubtitleKind kind,
-        IProgress<OpProgress>? progress, CancellationToken ct)
+        IProgress<OpProgress>? progress, CancellationToken ct, bool findSidecar = true)
     {
         var audio = await AudioCache.LoadAsync(mediaPath, progress, ct).ConfigureAwait(false);
         try
         {
             List<Cue>? cues = null;
-            if (subtitlePath is null)
+            // findSidecar = false: пользователь отказался от субтитров — файл, оставшийся рядом от прошлой загрузки, не подхватывается
+            if (subtitlePath is null && findSidecar)
             {
                 subtitlePath = SubtitleParser.FindSidecar(mediaPath);
                 if (subtitlePath is not null) kind = SubtitleKind.Manual;

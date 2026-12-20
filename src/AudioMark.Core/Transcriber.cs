@@ -136,19 +136,32 @@ public static class Transcriber
         return words;
     }
 
-    /// <summary>Расшифровывает звуковую дорожку исходного файла в SRT. Возвращает число фраз.</summary>
+    /// <summary>Расшифровывает звуковую дорожку исходного файла в VTT. Возвращает число фраз.</summary>
     public static async Task<int> TranscribeAsync(MediaInfo source, SpeechEngine engine, string outSrtPath, string workDir,
+        IProgress<OpProgress>? progress, CancellationToken ct)
+    {
+        var cues = await RecognizeAsync(source.Path, source.AudioStreamOrdinal, engine, workDir, progress, ct).ConfigureAwait(false);
+        // VTT с временем каждого слова: по нему работают точная обрезка реплик и появление слов в плеере
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outSrtPath))!);
+        await File.WriteAllTextAsync(outSrtPath, SubtitleWriter.VttRaw(cues), new UTF8Encoding(true), ct).ConfigureAwait(false);
+        progress?.Report(new OpProgress(1, "Расшифровка готова"));
+        return cues.Count;
+    }
+
+    /// <summary>Распознаёт речь в звуковом файле: фразы со временем каждого слова (секунды от начала файла).</summary>
+    public static async Task<List<RawCue>> RecognizeAsync(string audioPath, int audioStream, SpeechEngine engine, string workDir,
         IProgress<OpProgress>? progress, CancellationToken ct)
     {
         var missing = Missing(engine);
         if (missing.Count > 0) throw new InvalidOperationException("Для распознавания не хватает: " + string.Join("; ", missing) + ".");
         Directory.CreateDirectory(workDir);
-        string wav = Path.Combine(workDir, "speech-16k.wav"), json = Path.Combine(workDir, $"speech-{engine.Key}.json");
+        string tag = Guid.NewGuid().ToString("N")[..8];
+        string wav = Path.Combine(workDir, $"speech-{tag}.wav"), json = Path.Combine(workDir, $"speech-{tag}.json");
         try
         {
             progress?.Report(new OpProgress(0.01, "Подготовка звука для распознавания"));
             var ff = await ProcessRunner.RunAsync(Tools.Ffmpeg,
-                ["-y", "-nostdin", "-v", "error", "-i", source.Path, "-map", $"0:a:{source.AudioStreamOrdinal}", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", wav], ct).ConfigureAwait(false);
+                ["-y", "-nostdin", "-v", "error", "-i", audioPath, "-map", $"0:a:{audioStream}", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", wav], ct).ConfigureAwait(false);
             if (ff.ExitCode != 0 || !File.Exists(wav)) throw new InvalidOperationException("Не удалось подготовить звук: " + ProcessRunner.LastLines(ff.StdErr));
 
             string? error = null;
@@ -172,15 +185,12 @@ public static class Transcriber
 
             var cues = BuildCues(ReadWords(json));
             if (cues.Count == 0) throw new InvalidOperationException("В записи не распознано ни одной фразы.");
-            // VTT с временем каждого слова: по нему работают точная обрезка реплик и пословная подсветка в плеере
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outSrtPath))!);
-            await File.WriteAllTextAsync(outSrtPath, SubtitleWriter.VttRaw(cues), new UTF8Encoding(true), ct).ConfigureAwait(false);
-            progress?.Report(new OpProgress(1, "Расшифровка готова"));
-            return cues.Count;
+            return cues;
         }
         finally
         {
             try { if (File.Exists(wav)) File.Delete(wav); } catch (IOException) { /* не критично */ }
+            try { if (File.Exists(json)) File.Delete(json); } catch (IOException) { /* не критично */ }
         }
     }
 }

@@ -16,6 +16,10 @@ public sealed class PreviewHost
     /// <summary>Текущая позиция воспроизведения на монтажной шкале или −1.</summary>
     public required Func<long> Position { get; init; }
     public required Func<IReadOnlyDictionary<int, string>, bool> ApplyText { get; init; }
+    /// <summary>Распознать речь на участке и положить текст в проект. Возвращает число фраз. null — распознавание недоступно.</summary>
+    public Func<long, long, IProgress<OpProgress>, CancellationToken, Task<int>>? Recognize { get; init; }
+    /// <summary>Чего не хватает для распознавания (пустая строка — всё на месте).</summary>
+    public Func<string>? RecognizeMissing { get; init; }
 }
 
 /// <summary>Волна одного отрезка с указателем воспроизведения.</summary>
@@ -100,8 +104,14 @@ public sealed class FragmentPreview : DockPanel
         pos.FontFamily = (FontFamily)Application.Current.FindResource("MonoFont");
         bar.Children.Add(pos);
 
-        var cues = doc.State.CuesOverlapping(a, b).ToList();
         var list = new StackPanel();
+        var head = Ui.Text("", 12.5, true).Margin(0, 0, 0, 6);
+        void BuildRows()
+        {
+        list.Children.Clear();
+        _rows.Clear();
+        _focused = null;
+        var cues = doc.State.CuesOverlapping(a, b).ToList();
         foreach (var cue in cues)
         {
             var c = cue;
@@ -126,9 +136,48 @@ public sealed class FragmentPreview : DockPanel
             _rows.Add((c, box, frame));
         }
 
-        var head = Ui.Text(cues.Count == 0
-            ? "На этом отрезке нет субтитров — будет сохранён только звук и сведения о диапазоне."
-            : "Текст отрезка. Прослушайте и исправьте ошибки прямо здесь (F5 — прослушать реплику, в которой стоит курсор). Исправления сохранятся в проекте и попадут в файлы.", 12.5, true).Margin(0, 0, 0, 6);
+        head.Text = cues.Count == 0
+            ? "На этом отрезке пока нет текста — будет сохранён только звук и сведения о диапазоне."
+            : "Текст отрезка. Прослушайте и исправьте ошибки прямо здесь (F5 — прослушать реплику, в которой стоит курсор). Исправления сохранятся в проекте и попадут в файлы.";
+        }
+        BuildRows();
+
+        // Распознавание речи только этого отрезка. Запускается само один раз — пока у отрезка нет текста со временем слов;
+        // готовый текст хранится в проекте и при следующем открытии не пересчитывается.
+        Button? recognize = null;
+        CancellationTokenSource? recCts = null;
+        async Task RunRecognize()
+        {
+            if (host.Recognize is null || recCts is not null) return;
+            if (host.RecognizeMissing?.Invoke() is { Length: > 0 } missing) { head.Text = "Распознавание речи недоступно: " + missing; return; }
+            host.Stop();
+            recCts = new CancellationTokenSource();
+            recognize!.IsEnabled = false;
+            list.IsEnabled = false;
+            try
+            {
+                var prog = new Progress<OpProgress>(p => head.Text = "Распознаю речь отрезка: " + (p.Message ?? "идёт работа") + "…");
+                head.Text = "Распознаю речь отрезка…";
+                int n = await host.Recognize(a, b, prog, recCts.Token);
+                BuildRows();
+                head.Text = $"Текст распознан ({n} фраз) и сохранён в проекте. " + head.Text;
+            }
+            catch (OperationCanceledException) { /* окно закрыто */ }
+            catch (Exception ex) { head.Text = "Распознать текст не удалось: " + ex.Message; }
+            finally { recCts = null; recognize.IsEnabled = true; list.IsEnabled = true; }
+        }
+        if (host.Recognize is not null)
+        {
+            recognize = Ui.Button("Распознать текст заново", () => _ = RunRecognize(), false);
+            recognize.ToolTip = "Заново преобразовать речь этого отрезка в текст. Нынешний текст отрезка будет заменён (Ctrl+Z в главном окне вернёт его)";
+            bar.Children.Add(recognize);
+            Loaded += (_, _) =>
+            {
+                var have = doc.State.CuesOverlapping(a, b).ToList();
+                if (have.Count == 0 || have.All(c => c.Words is null)) _ = RunRecognize();
+            };
+            Unloaded += (_, _) => recCts?.Cancel();
+        }
 
         Children.Add(wave.Dock(Dock.Top));
         Children.Add(bar.Dock(Dock.Top));

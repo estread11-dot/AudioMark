@@ -95,6 +95,8 @@ public sealed class AppSettings
     public double SubtitleLaneHeight { get; set; } = -1;
     /// <summary>Вход в YouTube: "" — без входа, "google" — вход в окне программы, "file" — файл cookies.txt, иначе имя браузера.</summary>
     public string YoutubeAuth { get; set; } = "";
+    /// <summary>Скачивать ли субтитры YouTube вместе со звуком (по умолчанию нет: текст отрезка распознаётся в программе).</summary>
+    public bool YoutubeSubtitles { get; set; }
     /// <summary>Локальная модель для разметки вопросов: «сервер|имя».</summary>
     public string? AiModel { get; set; }
     public string? SpeechEngine { get; set; }

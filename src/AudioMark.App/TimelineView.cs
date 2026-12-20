@@ -55,7 +55,7 @@ public sealed class TimelineView : FrameworkElement
     private readonly Typeface _typeface = new(new FontFamily("Segoe UI Variable Text, Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
     private readonly Typeface _typefaceBold = new(new FontFamily("Segoe UI Variable Text, Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
 
-    private enum Drag { None, Select, EdgeL, EdgeR, Marker, ZoomRect, Splitter }
+    private enum Drag { None, Select, EdgeL, EdgeR, Marker, ZoomRect, Splitter, MarkIn }
     private Drag _drag;
     private long _anchor;
     private double _downX, _lastX;
@@ -680,6 +680,15 @@ public sealed class TimelineView : FrameworkElement
             return;
         }
 
+        // метку начала отрезка можно взять мышью и передвинуть
+        if (_markIn >= 0 && _tool == TimelineTool.Select && hit.Zone != TimelineZone.Ruler && NearEdge(p.X, _markIn))
+        {
+            _drag = Drag.MarkIn;
+            CaptureMouse();
+            _autoScroll.Start();
+            return;
+        }
+
         if (hit.Zone == TimelineZone.Markers)
         {
             if (hit.Marker is not null)
@@ -753,6 +762,7 @@ public sealed class TimelineView : FrameworkElement
             if (_tool == TimelineTool.Select)
             {
                 var hit = HitTestAt(p);
+                if (_markIn >= 0 && hit.Zone != TimelineZone.Ruler && NearEdge(p.X, _markIn)) { Cursor = Cursors.SizeWE; return; }
                 Cursor = hit.Zone == TimelineZone.Markers ? (hit.Marker is null ? Cursors.Arrow : hit.MarkerEdge != 0 ? Cursors.SizeWE : Cursors.Hand)
                     : HasSelection && hit.Zone != TimelineZone.Ruler && (NearEdge(p.X, _selStart) || NearEdge(p.X, _selEnd)) ? Cursors.SizeWE
                     : hit.Zone == TimelineZone.Subs && hit.Cue is not null ? Cursors.Hand : Cursors.IBeam;
@@ -780,8 +790,16 @@ public sealed class TimelineView : FrameworkElement
             case Drag.ZoomRect:
                 InvalidateVisual();
                 break;
+            case Drag.MarkIn when _moved:
+                _markIn = Math.Clamp(f, 0, Length);
+                InvalidateVisual();
+                MarkInMoved?.Invoke(_markIn);
+                break;
         }
     }
+
+    /// <summary>Метку начала передвинули мышью.</summary>
+    public event Action<long>? MarkInMoved;
 
     private void AutoScrollTick()
     {

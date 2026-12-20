@@ -227,9 +227,9 @@ public static class EditEngine
     {
         start = Math.Clamp(start, 0, s.Length);
         end = Math.Clamp(end, start + 1, Math.Max(start + 1, s.Length));
-        // время слов сохраняется, только если ни текст, ни начало реплики не менялись
+        // время слов привязано к началу реплики: при сдвиге начала оно теряется, при правке текста — переносится на новые слова
         return s.With(cues: SortCues(s.Cues.Select(c => c.Id == id
-            ? new Cue(id, start, end, text, needsReview, c.Text == text && c.Start == start && c.End >= end ? c.Words : null)
+            ? new Cue(id, start, end, text, needsReview, c.Start == start ? RealignWords(c.Words, text, end - start) : null)
             : c)));
     }
 
@@ -237,7 +237,67 @@ public static class EditEngine
     public static EditState UpdateCueTexts(EditState s, IReadOnlyDictionary<int, string> texts)
     {
         if (texts.Count == 0) return s;
-        return s.With(cues: s.Cues.Select(c => texts.TryGetValue(c.Id, out var t) ? c with { Text = t, NeedsReview = false, Words = null } : c).ToImmutableArray());
+        return s.With(cues: s.Cues.Select(c => texts.TryGetValue(c.Id, out var t) ? c with { Text = t, NeedsReview = false, Words = RealignWords(c.Words, t, c.End - c.Start) } : c).ToImmutableArray());
+    }
+
+    /// <summary>
+    /// Переносит время слов на исправленный текст. Слова, которые остались (сравнение без знаков препинания и регистра),
+    /// сохраняют своё время; новые и изменённые встают равномерно между соседними сохранившимися.
+    /// </summary>
+    public static IReadOnlyList<CueWord>? RealignWords(IReadOnlyList<CueWord>? old, string newText, long cueLength)
+    {
+        if (old is null || old.Count == 0) return null;
+        var tokens = newText.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length == 0) return null;
+        static string Norm(string w) => new string(w.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant().Replace('ё', 'е');
+        var on = old.Select(w => Norm(w.Text)).ToArray();
+        var nn = tokens.Select(Norm).ToArray();
+        // наибольшая общая подпоследовательность слов
+        var lcs = new int[on.Length + 1, nn.Length + 1];
+        for (int i = on.Length - 1; i >= 0; i--)
+            for (int j = nn.Length - 1; j >= 0; j--)
+                lcs[i, j] = on[i] == nn[j] && on[i].Length > 0 ? lcs[i + 1, j + 1] + 1 : Math.Max(lcs[i + 1, j], lcs[i, j + 1]);
+        var offset = new long?[nn.Length];
+        for (int i = 0, j = 0; i < on.Length && j < nn.Length;)
+        {
+            if (on[i] == nn[j] && on[i].Length > 0) { offset[j] = old[i].Offset; i++; j++; }
+            else if (lcs[i + 1, j] >= lcs[i, j + 1]) i++;
+            else j++;
+        }
+        long max = Math.Max(0, cueLength - 1);
+        var result = new List<CueWord>(nn.Length);
+        for (int j = 0; j < nn.Length;)
+        {
+            if (offset[j] is { } known) { result.Add(new CueWord(Math.Min(known, max), tokens[j])); j++; continue; }
+            int k = j;
+            while (k < nn.Length && offset[k] is null) k++;
+            // участок новых слов [j, k): между временем предыдущего сохранившегося слова и следующего
+            long from = result.Count > 0 ? result[^1].Offset : 0;
+            long to = k < nn.Length ? offset[k]!.Value : max;
+            int n = k - j, lead = result.Count > 0 ? 1 : 0;
+            for (int q = 0; q < n; q++)
+                result.Add(new CueWord(Math.Clamp(from + (to - from) * (q + lead) / (n + lead), 0, max), tokens[j + q]));
+            j = k;
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Заменяет текст участка [a, b) распознанными фразами (время — секунды от начала участка).
+    /// Прежние реплики, середина которых попадает в участок, убираются.
+    /// </summary>
+    public static EditState ReplaceCuesInRange(EditState s, long a, long b, IReadOnlyList<RawCue> recognized, int sampleRate)
+    {
+        int next = s.NextId;
+        var cues = s.Cues.Where(c => { long mid = (c.Start + c.End) / 2; return mid < a || mid >= b; }).ToList();
+        foreach (var r in recognized)
+        {
+            long start = Math.Clamp(a + (long)Math.Round(r.Start * sampleRate), a, b - 1);
+            long end = Math.Clamp(a + (long)Math.Round(r.End * sampleRate), start + 1, b);
+            var words = r.Words?.Select(w => new CueWord(Math.Clamp((long)Math.Round((w.Time - r.Start) * sampleRate), 0, end - start - 1), w.Text.Trim())).ToList();
+            cues.Add(new Cue(next++, start, end, r.Text, false, words is { Count: > 0 } ? words : null));
+        }
+        return s.With(cues: SortCues(cues), nextId: next);
     }
 
     public static EditState AddCue(EditState s, long start, long end, string text)

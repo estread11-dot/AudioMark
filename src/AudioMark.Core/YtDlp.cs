@@ -302,7 +302,7 @@ public static partial class YtDlp
     }
 
     public static async Task<YtResult> DownloadAsync(YtInfo info, YtFormat format, string rootDir,
-        IProgress<OpProgress>? progress, CancellationToken ct)
+        IProgress<OpProgress>? progress, CancellationToken ct, bool withSubtitles = true)
     {
         var dir = Path.Combine(rootDir, FileNaming.Sanitize(info.Title.Length > 80 ? info.Title[..80] : info.Title) + $" [{info.Id}]");
         Directory.CreateDirectory(dir);
@@ -332,6 +332,12 @@ public static partial class YtDlp
 
         try { await File.WriteAllTextAsync(Path.Combine(dir, stem + ".url.txt"), info.Url, ct).ConfigureAwait(false); } catch (IOException) { /* не критично */ }
 
+        if (!withSubtitles)
+        {
+            // субтитры YouTube не нужны: текст отрезков распознаётся в самой программе
+            progress?.Report(new OpProgress(1, "Готово"));
+            return new YtResult(audio, null, SubtitleKind.None, null);
+        }
         // Шаг 2: субтитры отдельно, с повторами (YouTube нередко отвечает «429 Too Many Requests»).
         var (sub, kind, warning) = await DownloadSubtitlesAsync(info, dir, stem, progress, ct).ConfigureAwait(false);
         progress?.Report(new OpProgress(1, "Готово"));
