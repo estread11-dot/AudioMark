@@ -88,7 +88,7 @@ public sealed class FragmentPreview : DockPanel
 
     public FragmentPreview(Document doc, long a, long b, PreviewHost host)
     {
-        var wave = new MiniWave(doc, a, b) { Height = 132 };
+        var wave = new MiniWave(doc, a, b) { Height = 210 };
         wave.Clicked += pos => host.Play(pos, b);
 
         var bar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 8) };

@@ -177,7 +177,7 @@ public sealed class YoutubeDialog : ThemedWindow
     private readonly ProgressBar _bar = new() { Minimum = 0, Maximum = 1, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 8, 0, 0) };
     private readonly CheckBox _allowed = new()
     {
-        Content = new TextBlock { Text = "Подтверждаю: этот материал разрешено скачивать (собственная запись, открытая лицензия или согласие автора)", TextWrapping = TextWrapping.Wrap, MaxWidth = 590 }
+        Content = new TextBlock { Text = "Подтверждаю: этот материал разрешено скачивать (собственная запись, открытая лицензия, согласие автора или доступ по моей подписке)", TextWrapping = TextWrapping.Wrap, MaxWidth = 590 }
     };
     private readonly Button _fetch, _download;
     private CancellationTokenSource? _cts;
@@ -203,6 +203,47 @@ public sealed class YoutubeDialog : ThemedWindow
         var (fp, fb) = Ui.FolderPicker(App.Settings.YoutubeDir ?? Path.Combine(AppSettings.DefaultDocs, "Импорт"), this);
         _dir = fb;
         body.Children.Add(Ui.Row("Сохранить в", fp, 110));
+
+        // Вход в YouTube — для роликов, доступных только вошедшим (например, спонсорам канала)
+        var auth = new ComboBox();
+        (string Key, string Title)[] modes =
+        [
+            ("", "Без входа (обычные открытые ролики)"),
+            ("google", "Аккаунт Google — вход в окне программы")
+        ];
+        foreach (var (k, t) in modes) auth.Items.Add(new ComboBoxItem { Content = t, Tag = k });
+        auth.SelectedIndex = Math.Max(0, Array.FindIndex(modes, m => m.Key == App.Settings.YoutubeAuth));
+        body.Children.Add(Ui.Row("Вход в YouTube", auth, 110));
+        var loginBtn = Ui.Button("Войти в аккаунт…", () => { }, false, "link");
+        loginBtn.Margin = new Thickness(110, 4, 0, 2);
+        loginBtn.HorizontalAlignment = HorizontalAlignment.Left;
+        body.Children.Add(loginBtn);
+        var authNote = Ui.Text("", 12, true).Margin(110, 2, 0, 0);
+        body.Children.Add(authNote);
+        void ApplyAuth()
+        {
+            string key = (string)((ComboBoxItem)auth.SelectedItem).Tag;
+            App.Settings.YoutubeAuth = key;
+            App.Settings.ApplyYoutubeAuth(true);
+            loginBtn.Visibility = key == "google" ? Visibility.Visible : Visibility.Collapsed;
+            loginBtn.Content = YoutubeAuthStore.HasLogin ? "Сменить аккаунт или выйти…" : "Войти в аккаунт…";
+            authNote.Text = key switch
+            {
+                "google" => YoutubeAuthStore.HasLogin
+                    ? $"Вход сохранён {YoutubeAuthStore.SavedAt:dd.MM.yyyy HH:mm} и хранится на этом компьютере в зашифрованном виде. Если YouTube перестанет пускать — войдите заново."
+                    : "Нажмите «Войти в аккаунт…»: откроется страница Google, где вы входите сами. Пароль программа не видит.",
+                _ => "Для роликов «только для спонсоров» выберите «Аккаунт Google — вход в окне программы»."
+            };
+        }
+        loginBtn.Click += (_, _) =>
+        {
+            new YoutubeLoginWindow(this).ShowDialog();
+            ApplyAuth();
+        };
+        Closed += (_, _) => YoutubeAuthStore.CleanupTemp();
+        auth.SelectionChanged += (_, _) => ApplyAuth();
+        ApplyAuth();
+
         body.Children.Add(_allowed.Margin(0, 12, 0, 0));
         body.Children.Add(_bar);
         body.Children.Add(_status.Margin(0, 6, 0, 0));
@@ -330,7 +371,9 @@ public sealed class AboutDialog : ThemedWindow
         Line("Платформа", $"C#, WPF, .NET {Environment.Version} (самодостаточная сборка для Windows x64)");
         Line("Мультимедиа", "FFmpeg и ffprobe (декодирование, кодирование AAC/MP3/FLAC/WAV, эффекты)");
         Line("Воспроизведение", "NAudio (WinMM)");
-        Line("Импорт по ссылке", "yt-dlp (внешний инструмент, используется только по запросу)");
+        Line("Импорт по ссылке", "yt-dlp (внешний инструмент, используется только по запросу); вход в аккаунт — Microsoft Edge WebView2");
+        Line("Распознавание речи", "sherpa-onnx с моделями NVIDIA Parakeet v3 и GigaAM v3 (локально, на видеокарте NVIDIA)");
+        Line("Разметка вопросов", "локальные модели через Ollama или LM Studio");
         Line("Отрисовка", "WPF/Direct3D с аппаратным ускорением; волна — из кеша пиков с уровнями детализации");
         body.Children.Add(Ui.Text("Лицензии зависимостей находятся в папке licenses рядом с программой. Приложение работает без интернета и никуда не отправляет ваши записи и субтитры.", 12, true).Margin(0, 14, 0, 0));
         SetBody(body, Ui.Button("Закрыть", Close, true));

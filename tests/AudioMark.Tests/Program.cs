@@ -28,6 +28,85 @@ if (ytArg >= 0)
     return 0;
 }
 
+if (args.Contains("--lms"))
+{
+    // Проверка автоматического включения сервера LM Studio и списка его моделей.
+    var swL = Stopwatch.StartNew();
+    Console.WriteLine($"lms.exe: {LocalAi.LmsPath ?? "не найден"}; сервер до запуска: {await LocalAi.IsLmStudioRunningAsync(default)} ({swL.ElapsedMilliseconds} мс)");
+    swL.Restart();
+    bool up = await LocalAi.StartLmStudioAsync(default);
+    Console.WriteLine($"сервер включён: {up} за {swL.Elapsed.TotalSeconds:0.0} с");
+    swL.Restart();
+    var all = await LocalAi.ListModelsAsync(default);
+    Console.WriteLine($"список моделей за {swL.ElapsedMilliseconds} мс:");
+    foreach (var m in all) Console.WriteLine("  " + m);
+    return 0;
+}
+int asrArg = Array.IndexOf(args, "--asr");
+if (asrArg >= 0)
+{
+    // Проверка распознавания речи: --asr <звуковой файл> [parakeet|gigaam]
+    string rootA = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+    Transcriber.ExeOverride = Path.Combine(rootA, "build", "Debug", "transcriber", Transcriber.ExeName);
+    var eng = Transcriber.Engines.First(e => e.Key == (args.Length > asrArg + 2 ? args[asrArg + 2] : "parakeet"));
+    Console.WriteLine($"Движок: {eng.Key}; не хватает: {(Transcriber.Missing(eng) is { Count: > 0 } ms ? string.Join("; ", ms) : "ничего")}");
+    Console.WriteLine($"  модель: {Transcriber.ModelDir(eng)}\n  библиотеки: {Transcriber.RuntimeDir}\n  cuBLAS: {Transcriber.CublasDir}");
+    var infoA = await MediaInfo.ProbeAsync(args[asrArg + 1]);
+    string outA = Path.Combine(Path.GetDirectoryName(args[asrArg + 1])!, Path.GetFileNameWithoutExtension(args[asrArg + 1]) + $".{eng.Key}.srt");
+    var swA = Stopwatch.StartNew();
+    string lastA = "";
+    int nA = await Transcriber.TranscribeAsync(infoA, eng, outA, Path.Combine(Path.GetDirectoryName(args[asrArg + 1])!, "asr-work"),
+        new SyncProgress2(p => { if (p.Message is not null && p.Message != lastA && !p.Message.StartsWith("Распознавание речи:")) { lastA = p.Message; Console.WriteLine("  · " + p.Message); } }), default);
+    Console.WriteLine($"Готово за {swA.Elapsed.TotalSeconds:0.0} с (запись {TimeFmt.Hms(infoA.Duration)}): {nA} фраз");
+    foreach (var c in SubtitleParser.ParseFile(outA).Take(12)) Console.WriteLine($"  {TimeFmt.HmsMs(c.Start)} – {TimeFmt.HmsMs(c.End)}  {c.Text}");
+    return 0;
+}
+int aiArg = Array.IndexOf(args, "--ai");
+if (aiArg >= 0)
+{
+    // Проверка локальной модели на выдуманной расшифровке «вопрос — ответ» в стиле автосубтитров.
+    string[] blocks =
+    [
+        "всем добрый вечер друзья начинаем нашу встречу сегодня у нас накопилось много вопросов от подписчиков я постараюсь ответить на большинство из них времени у нас около часа так что давайте не будем тянуть и сразу перейдём к делу",
+        "итак первый вопрос пишет андрей как вы считаете стоит ли начинать утро с холодного душа или это больше вредит чем помогает ну смотрите андрей тут всё зависит от того как вы себя чувствуете если сердце здоровое то контраст вполне полезен он бодрит и тренирует сосуды но начинать нужно постепенно не с ледяной воды а просто чуть прохладнее чем обычно и я бы не советовал делать это сразу после сна дайте телу проснуться минут десять пятнадцать кстати я сам пробовал несколько лет назад и первое время было тяжело но потом привык а вот если есть проблемы с давлением тогда сначала к врачу это важно",
+        "хорошо идём дальше следующий вопрос от марины она спрашивает как заставить себя читать книги каждый день если вечером нет сил марина тут не надо себя заставлять это главная ошибка когда мы превращаем чтение в обязанность оно перестаёт радовать попробуйте читать по десять минут утром за кофе или в транспорте небольшими порциями и выбирайте то что действительно интересно а не то что надо например я долго не мог читать философию пока не нашёл автора который пишет живым языком и ещё один приём положите книгу туда где обычно лежит телефон это работает удивительно хорошо",
+        "так теперь вопрос который задавали сразу несколько человек что делать если совсем пропала мотивация к работе ну это большая тема давайте по порядку во первых мотивация это не то что есть или нет она приходит и уходит и это нормально во вторых часто за потерей мотивации стоит усталость а не лень попробуйте вспомнить когда вы последний раз отдыхали по настоящему без телефона без мыслей о делах и в третьих иногда пропадает смысл тогда стоит честно спросить себя а туда ли я иду вот у меня был период когда я полгода не мог заставить себя писать и оказалось что я просто занимался не своим делом",
+        "переходим к следующему вопросу игорь пишет посоветуйте как научиться говорить на публике без страха игорь страх никуда не денется и это хорошая новость потому что он даёт энергию задача не убрать страх а научиться с ним работать начните с малого выступайте перед двумя тремя друзьями потом перед десятью и обязательно записывайте себя на видео это неприятно но очень полезно вы увидите что выглядите гораздо увереннее чем чувствуете себя внутри",
+        "и последний на сегодня вопрос от светланы как вы относитесь к тому чтобы вести дневник светлана я отношусь к этому очень хорошо сам веду уже много лет дневник помогает разгрузить голову и увидеть свои мысли со стороны не нужно писать красиво пишите как есть три строчки в день уже достаточно главное регулярность ну что друзья на этом всё спасибо за ваши вопросы увидимся через неделю всем пока"
+    ];
+    var cuesAi = new List<Cue>();
+    var truth = new List<double>();
+    int rate = 44100, cid = 1;
+    double tt = 0;
+    foreach (var blk in blocks)
+    {
+        truth.Add(tt);
+        var words = blk.Split(' ');
+        for (int i = 0; i < words.Length; i += 6)
+        {
+            var part = string.Join(' ', words.Skip(i).Take(6));
+            double d = Math.Max(1.6, part.Length * 0.065);
+            cuesAi.Add(new Cue(cid++, (long)(tt * rate), (long)((tt + d) * rate), part));
+            tt += d;
+        }
+        tt += 1.2;
+    }
+    var stAi = EditState.Create((long)(tt * rate), cuesAi);
+    var models = await LocalAi.ListModelsAsync(default);
+    Console.WriteLine("Локальные модели: " + (models.Count == 0 ? "ни один сервер не запущен" : string.Join("; ", models)));
+    var modelAi = (args.Length > aiArg + 1 ? models.FirstOrDefault(m => m.Name.Contains(args[aiArg + 1], StringComparison.OrdinalIgnoreCase)) : null) ?? models.FirstOrDefault();
+    if (modelAi is null) { Console.WriteLine("Нет доступной модели."); return 1; }
+    Console.WriteLine($"Модель: {modelAi}; текст: {TimeFmt.Hms(tt)}, реплик {cuesAi.Count}, строк {AiSegmenter.BuildLines(stAi, rate, 0, stAi.Length).Count}");
+    Console.WriteLine("Настоящие начала вопросов: " + string.Join(", ", truth.Skip(1).Select(x => TimeFmt.Hms(x))));
+    var swAi = Stopwatch.StartNew();
+    var found = await AiSegmenter.FindQuestionsAsync(stAi, rate, 0, stAi.Length, modelAi, null, default);
+    Console.WriteLine($"Найдено отрезков: {found.Count} за {swAi.Elapsed.TotalSeconds:0.0} с");
+    foreach (var g in found) Console.WriteLine($"  {TimeFmt.Hms((double)g.Start / rate)} – {TimeFmt.Hms((double)g.End / rate)}  {g.Title}");
+    int hit = truth.Skip(1).Count(x => found.Any(g => Math.Abs((double)g.Start / rate - x) <= 15));
+    Console.WriteLine($"Совпало начал вопросов (±15 с): {hit} из {truth.Count - 1}; лишних: {found.Count(g => g.Title != "Вступление" && !truth.Skip(1).Any(x => Math.Abs((double)g.Start / rate - x) <= 15))}");
+    return 0;
+}
+
 int passed = 0, failed = 0;
 void Check(bool cond, string name, string? detail = null)
 {
@@ -167,16 +246,26 @@ Section("3. Разрез внутри реплики помечает её дл�
 Section("5. Длинная пауза не создаёт автоматически новый трек");
 {
     using var pd = await Document.ImportAsync(pauseFile, null, SubtitleKind.None, null, default);
-    Check(pd.State.Markers.Length == 0 && pd.State.GetTracks().Count == 1 && pd.State.Segments.Length == 1, "140 с тишины: один трек, ни одной границы");
+    Check(pd.State.Markers.Length == 0 && pd.State.GetTracks().Count == 0 && pd.State.Segments.Length == 1, "140 с тишины: ни одного отрезка программа сама не создаёт");
     Check(pd.SubtitleKind == SubtitleKind.None && pd.State.Cues.Length == 0, "Нет субтитров — редактирование звука не блокируется, текст не выдумывается");
-    var s = EditEngine.AddMarker(pd.State, 100L * pd.SampleRate, "Вторая часть");
-    Check(s.GetTracks().Count == 2 && s.Length == pd.State.Length && s.Segments.SequenceEqual(pd.State.Segments), "Ручная граница создаёт трек и ничего не удаляет");
+    int pr = pd.SampleRate;
+    var s = EditEngine.AddRegion(pd.State, 100L * pr, 150L * pr, "Вторая часть");
+    var tr = s.GetTracks();
+    Check(tr.Count == 1 && tr[0].Start == 100L * pr && tr[0].End == 150L * pr && tr[0].Name == "Вторая часть", "Две метки дают ровно один отрезок; остальная лекция в список не попадает");
+    Check(s.Length == pd.State.Length && s.Segments.SequenceEqual(pd.State.Segments), "Метки ничего не удаляют и не разрезают");
     var id = s.Markers[0].Id;
-    s = EditEngine.MoveMarker(s, id, 120L * pd.SampleRate);
+    s = EditEngine.MoveRegionEdge(s, id, true, 160L * pr);
+    s = EditEngine.MoveRegionEdge(s, id, false, 95L * pr);
     s = EditEngine.RenameTrack(s, id, "Ответы");
-    Check(s.Markers[0].Pos == 120L * pd.SampleRate && s.GetTracks()[1].Name == "Ответы", "Границу можно переместить и переименовать");
-    Check(EditEngine.RemoveMarker(s, id).GetTracks().Count == 1, "Границу можно удалить");
-}
+    Check(s.GetTracks()[0] is { Name: "Ответы" } t0 && t0.Start == 95L * pr && t0.End == 160L * pr, "Метки начала и конца можно передвинуть, отрезок — переименовать");
+    var s2 = EditEngine.AddRegion(s, 200L * pr, 220L * pr);
+    Check(s2.GetTracks().Count == 2 && s2.GetTracks()[1].Name == "Отрезок 2", "Следующая пара меток даёт второй отрезок");
+    var s3 = EditEngine.Delete(s2, 120L * pr, 130L * pr);
+    Check(s3.GetTracks()[0].End == 150L * pr && s3.GetTracks()[1].Start == 190L * pr, "После вырезания метки остаются на своём звуке");
+    Check(EditEngine.Delete(s2, 190L * pr, 230L * pr).GetTracks().Count == 1, "Отрезок, целиком попавший в вырезанное, исчезает");
+    var (up, _) = EditEngine.UpgradeLegacyMarkers([new Marker(1, 50L * pr, "Б"), new Marker(2, 120L * pr, "В")], "Трек 1", pd.State.Length, 3);
+    Check(up.Count == 2 && up[0].End == 120L * pr && up[1].End == pd.State.Length, "Проект старой версии: границы превращаются в отрезки");
+    Check(EditEngine.RemoveMarker(s, id).GetTracks().Count == 0, "Отрезок можно удалить (звук при этом не удаляется)");}
 
 var enc = new EncodeSettings();
 var txt = new TextOptions { Txt = true, Srt = true, Vtt = true };
@@ -262,6 +351,22 @@ Section("7в. ZIP-пакет: звук, текст, субтитры и опис
     Check(pk.Rms[0].Length == pk.Min[0].Length && pk.Rms[0].Max() > 1000 && Enumerable.Range(0, pk.Rms[0].Length).All(i => pk.Rms[0][i] <= Math.Max(Math.Abs((int)pk.Min[0][i]), Math.Abs((int)pk.Max[0][i])) + 1) && pk.GlobalPeak > 5000, "В кеше волны есть слой средней громкости (не превышает пик)");
 }
 
+// ---------- 7г ----------
+Section("7г. Разметка вопросов: подготовка текста и сборка отрезков (без вызова модели)");
+{
+    var ls = AiSegmenter.BuildLines(original, R, 0, 600L * R);
+    Check(ls.Count is > 30 and < 130 && ls[0].No == 1 && ls[0].Start == 0 && ls.Zip(ls.Skip(1), (x, y) => y.Start > x.Start && y.No == x.No + 1).All(v => v), "Реплики склеены в пронумерованные строки по порядку", ls.Count.ToString());
+    var ws = AiSegmenter.BuildWindows(ls, 2000, 4);
+    Check(ws.Count > 1 && ws[0].From == 0 && ws[^1].To == ls.Count && ws.Zip(ws.Skip(1), (x, y) => y.From < x.To && y.From > x.From).All(v => v), "Окна покрывают весь текст и перекрываются");
+    var segs = AiSegmenter.ToSegments([(100L * R, "первый вопрос"), (105L * R, "дубль из соседнего окна"), (300L * R, ""), (9999L * R, "за пределами")], 0, 600L * R, R);
+    Check(segs.Count == 3 && segs[0] is { Title: "Вступление", Start: 0 } && segs[0].End == 100L * R && segs[1].Title == "Первый вопрос" && segs[1].End == 300L * R &&
+          segs[2].Title == "Вопрос 2" && segs[2].End == 600L * R, "Начала вопросов превращаются в отрезки встык; дубли и лишнее отброшены", string.Join(" | ", segs.Select(x => x.Title)));
+    var stA = EditEngine.AddRegions(original, segs, true);
+    Check(stA.GetTracks().Count == 3 && stA.Length == original.Length && stA.Segments.SequenceEqual(original.Segments), "Отрезки добавляются одной операцией, звук не изменяется");
+    var stB = EditEngine.MoveRegionEdge(stA, stA.Markers[1].Id, false, 120L * R);
+    Check(stB.GetTracks()[0].End == 120L * R && stB.GetTracks()[1].Start == 120L * R, "Общая граница двух отрезков двигается целиком");
+}
+
 // ---------- 8 ----------
 Section("8. Ошибка или отмена экспорта не приводит к потере фрагмента");
 {
@@ -293,7 +398,7 @@ Section("8. Ошибка или отмена экспорта не привод�
 // ---------- 9 ----------
 Section("9. Проект сохраняется, закрывается и открывается снова");
 {
-    doc.Apply(EditEngine.AddMarker(doc.State, 600L * R, "Основная часть"), "Граница");
+    doc.Apply(EditEngine.AddRegion(doc.State, 600L * R, 900L * R, "Основная часть"), "Отрезок");
     doc.Apply(EditEngine.Split(doc.State, 1203L * R), "Разделение");
     doc.Effects.GainEnabled = true;
     doc.Effects.GainDb = 3;
@@ -418,6 +523,11 @@ if (perf)
 
 Console.WriteLine($"\nИТОГО: пройдено {passed}, не пройдено {failed}");
 return failed == 0 ? 0 : 1;
+
+sealed class SyncProgress2(Action<OpProgress> a) : IProgress<OpProgress>
+{
+    public void Report(OpProgress value) => a(value);
+}
 
 sealed class SyncProgress(Action<double> a) : IProgress<double>
 {

@@ -10,7 +10,7 @@
     <RootNamespace>AudioMark.App</RootNamespace>
     <ApplicationIcon>..\..\assets\icon\AudioMark.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.1.1</Version>
+    <Version>1.2.0</Version>
     <Product>AudioMark</Product>
     <Description>Аудиоредактор для ручного монтажа лекций по звуковой волне и субтитрам</Description>
     <Copyright>AudioMark</Copyright>
@@ -22,8 +22,13 @@
   <ItemGroup>
     <AssemblyMetadata Include="BuildDate" Value="$(BuildStamp)" />
     <AssemblyMetadata Include="BuildNumber" Value="$(BuildNumber)" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
     <PackageReference Include="NAudio.WinMM" Version="2.2.1" />
     <ProjectReference Include="..\AudioMark.Core\AudioMark.Core.csproj" />
     <Resource Include="..\..\assets\icon\AudioMark.ico" Link="AudioMark.ico" />
   </ItemGroup>
+  <!-- Модуль распознавания речи собирается в подпапку transcriber рядом с программой. -->
+  <Target Name="BuildTranscriber" AfterTargets="Build">
+    <MSBuild Projects="..\AudioMark.Transcriber\AudioMark.Transcriber.csproj" Targets="Build" Properties="Configuration=$(Configuration);OutDir=$(OutDir)transcriber\" />
+  </Target>
 </Project>

@@ -15,6 +15,10 @@ if (Test-Path $pub) { Remove-Item $pub -Recurse -Force }
 dotnet publish src\AudioMark.App -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=true -p:DebugType=none -o $pub
 if ($LASTEXITCODE -ne 0) { throw 'Публикация не удалась' }
 
+# Модуль распознавания речи — отдельная программа со своей средой выполнения (у пользователя .NET может не быть)
+dotnet publish src\AudioMark.Transcriber -c Release -r win-x64 --self-contained true -p:DebugType=none -o "$pub\transcriber"
+if ($LASTEXITCODE -ne 0) { throw 'Публикация модуля распознавания не удалась' }
+
 # FFmpeg: берём установленную на машине сборки копию (gyan.dev, GPL v3)
 $ff = (Get-Command ffmpeg.exe).Source
 $ffDir = Split-Path $ff

@@ -24,6 +24,7 @@ public partial class App : Application
         base.OnStartup(e);
         DispatcherUnhandledException += OnUnhandled;
         Settings = AppSettings.Load();
+        Settings.ApplyYoutubeAuth();
         ApplyTheme(Settings.Theme, false);
         var w = new MainWindow();
         MainWindow = w;
@@ -36,6 +37,12 @@ public partial class App : Application
             var dir = e.Args[shots + 1];
             w.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => _ = w.RunDevScenario(dir));
         }
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        YoutubeAuthStore.CleanupTemp();
+        base.OnExit(e);
     }
 
     private void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)
@@ -82,6 +89,23 @@ public sealed class AppSettings
     public double Volume { get; set; } = 1.0;
     public bool ShowTracksPanel { get; set; }
     public bool AutoWaveHeight { get; set; } = true;
+    public double SubtitleLaneHeight { get; set; } = -1;
+    /// <summary>Вход в YouTube: "" — без входа, "google" — вход в окне программы, "file" — файл cookies.txt, иначе имя браузера.</summary>
+    public string YoutubeAuth { get; set; } = "";
+    /// <summary>Локальная модель для разметки вопросов: «сервер|имя».</summary>
+    public string? AiModel { get; set; }
+    public string? SpeechEngine { get; set; }
+
+    /// <param name="forUse">true — перед загрузкой: для входа в окне программы создаётся временный файл (удаляйте через YoutubeAuthStore.CleanupTemp).</param>
+    public void ApplyYoutubeAuth(bool forUse = false)
+    {
+        YtDlp.CookiesFile = YoutubeAuth switch
+        {
+            "google" => forUse ? YoutubeAuthStore.Materialize() : null,
+            _ => null
+        };
+        YtDlp.CookiesBrowser = null;
+    }
     public List<string> Recent { get; set; } = new();
     public double WindowWidth { get; set; } = 1500;
     public double WindowHeight { get; set; } = 900;

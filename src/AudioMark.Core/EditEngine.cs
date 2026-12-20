@@ -85,23 +85,15 @@ public static class EditEngine
             }
         }
 
-        string first = s.FirstTrackName;
-        var markers = new List<Marker>();
+        // Метки отрезков сдвигаются вместе со звуком; отрезок, целиком попавший в вырезанное, исчезает.
+        long Map(long p) => p <= a ? p : p <= b ? a : p - len;
+        var kept = ImmutableArray.CreateBuilder<Marker>();
         foreach (var m in s.Markers)
         {
-            long p = m.Pos < a ? m.Pos : m.Pos <= b ? a : m.Pos - len;
-            if (markers.Count > 0 && markers[^1].Pos == p) markers[^1] = m with { Pos = p }; // остаётся трек, который продолжается после разреза
-            else markers.Add(m with { Pos = p });
+            long ns = Map(m.Pos), ne = Map(m.End);
+            if (ne > ns) kept.Add(m with { Pos = ns, End = ne });
         }
-        long newLen = s.Length - len;
-        var kept = ImmutableArray.CreateBuilder<Marker>();
-        foreach (var m in markers)
-        {
-            if (m.Pos <= 0) { first = m.Name; continue; }
-            if (m.Pos >= newLen) continue;
-            kept.Add(m);
-        }
-        return s.With(segs.ToImmutable(), cues.ToImmutable(), kept.ToImmutable(), first);
+        return s.With(segs.ToImmutable(), cues.ToImmutable(), kept.ToImmutable());
     }
 
     /// <summary>Вставка клипа в позицию pos: звук и текст с пересчитанными таймкодами.</summary>
@@ -132,7 +124,7 @@ public static class EditEngine
         foreach (var c in clip.Cues)
             cues.Add(new Cue(next++, c.Start + pos, c.End + pos, c.Text, c.NeedsReview));
 
-        var markers = s.Markers.Select(m => m.Pos >= pos ? m with { Pos = m.Pos + len } : m).ToImmutableArray();
+        var markers = s.Markers.Select(m => m with { Pos = m.Pos >= pos ? m.Pos + len : m.Pos, End = m.End > pos ? m.End + len : m.End }).ToImmutableArray();
         return s.With(segs.ToImmutable(), SortCues(cues), markers, nextId: next);
     }
 
@@ -166,19 +158,60 @@ public static class EditEngine
 
     // ---------- Границы треков ----------
 
-    public static EditState AddMarker(EditState s, long pos, string? name = null)
+    /// <summary>Создаёт отрезок между двумя метками. Ничего не удаляет и не разрезает.</summary>
+    public static EditState AddRegion(EditState s, long a, long b, string? name = null)
     {
-        if (pos <= 0 || pos >= s.Length || s.Markers.Any(m => m.Pos == pos)) return s;
-        int number = s.Markers.Count(m => m.Pos < pos) + 2;
-        var m2 = new Marker(s.NextId, pos, name ?? $"Трек {number}");
-        return s.With(markers: s.Markers.Add(m2).OrderBy(m => m.Pos).ToImmutableArray(), nextId: s.NextId + 1);
+        if (a > b) (a, b) = (b, a);
+        a = Math.Clamp(a, 0, s.Length);
+        b = Math.Clamp(b, 0, s.Length);
+        if (b <= a) return s;
+        var m = new Marker(s.NextId, a, name ?? $"Отрезок {s.GetTracks().Count + 1}", b);
+        return s.With(markers: s.Markers.Add(m).OrderBy(x => x.Pos).ToImmutableArray(), nextId: s.NextId + 1);
     }
 
-    public static EditState MoveMarker(EditState s, int id, long pos)
+    /// <summary>Добавляет сразу несколько отрезков одной операцией (например, предложенных моделью).</summary>
+    public static EditState AddRegions(EditState s, IEnumerable<AiSegment> segments, bool replaceExisting)
     {
-        pos = Math.Clamp(pos, 1, Math.Max(1, s.Length - 1));
-        if (s.Markers.Any(m => m.Id != id && m.Pos == pos)) return s;
-        return s.With(markers: s.Markers.Select(m => m.Id == id ? m with { Pos = pos } : m).OrderBy(m => m.Pos).ToImmutableArray());
+        int next = s.NextId;
+        var list = replaceExisting ? new List<Marker>() : s.Markers.ToList();
+        foreach (var g in segments)
+        {
+            long a = Math.Clamp(g.Start, 0, s.Length), b = Math.Clamp(g.End, 0, s.Length);
+            if (b > a) list.Add(new Marker(next++, a, g.Title, b));
+        }
+        return s.With(markers: list.OrderBy(m => m.Pos).ToImmutableArray(), nextId: next);
+    }
+
+    /// <summary>
+    /// Передвигает метку начала или конца отрезка. Если в этой же точке стыкуется соседний отрезок,
+    /// его край двигается вместе с ней — граница между отрезками остаётся общей.
+    /// </summary>
+    public static EditState MoveRegionEdge(EditState s, int id, bool isEnd, long pos)
+    {
+        var me = s.Markers.FirstOrDefault(m => m.Id == id);
+        if (me is null) return s;
+        long old = isEnd ? me.End : me.Pos;
+        pos = Math.Clamp(pos, 0, s.Length);
+        pos = isEnd ? Math.Max(me.Pos + 1, pos) : Math.Min(me.End - 1, pos);
+        return s.With(markers: s.Markers.Select(m =>
+        {
+            if (m.Id == id) return isEnd ? m with { End = pos } : m with { Pos = pos };
+            if (isEnd && m.Pos == old && pos < m.End) return m with { Pos = pos };      // сосед справа начинается там же
+            if (!isEnd && m.End == old && pos > m.Pos) return m with { End = pos };     // сосед слева заканчивается там же
+            return m;
+        }).OrderBy(m => m.Pos).ToImmutableArray());
+    }
+
+    /// <summary>Проекты старых версий: метки-границы превращаются в отрезки «от границы до следующей границы».</summary>
+    public static (List<Marker> Markers, int NextId) UpgradeLegacyMarkers(IReadOnlyList<Marker> markers, string firstName, long length, int nextId)
+    {
+        if (markers.All(m => m.End > 0)) return (markers.ToList(), nextId);
+        var result = markers.Where(m => m.End > 0).ToList();
+        var old = markers.Where(m => m.End <= 0 && m.Pos > 0 && m.Pos < length).OrderBy(m => m.Pos).ToList();
+        if (old.Count > 0 && firstName != "Трек 1") result.Add(new Marker(nextId++, 0, firstName, old[0].Pos));
+        for (int i = 0; i < old.Count; i++)
+            result.Add(old[i] with { End = i + 1 < old.Count ? old[i + 1].Pos : length });
+        return (result.OrderBy(m => m.Pos).ToList(), nextId);
     }
 
     public static EditState RemoveMarker(EditState s, int id) =>
@@ -187,7 +220,7 @@ public static class EditEngine
     /// <summary>Переименование трека: markerId == null означает первый трек.</summary>
     public static EditState RenameTrack(EditState s, int? markerId, string name) =>
         markerId is null
-            ? s.With(firstTrackName: name)
+            ? s
             : s.With(markers: s.Markers.Select(m => m.Id == markerId ? m with { Name = name } : m).ToImmutableArray());
 
     // ---------- Субтитры ----------

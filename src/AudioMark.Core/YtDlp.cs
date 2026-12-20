@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 
 namespace AudioMark.Core;
 
-public sealed record YtFormat(string Id, string Ext, string Codec, double AbrKbps, long SizeBytes, string Note)
+public sealed record YtFormat(string Id, string Ext, string Codec, double AbrKbps, long SizeBytes, string Note, string Language = "", bool Original = false)
 {
     public override string ToString()
     {
@@ -85,16 +85,50 @@ public static partial class YtDlp
         "Не найден yt-dlp.exe. Положите yt-dlp.exe в папку tools рядом с AudioMark.exe или установите yt-dlp так, чтобы он был доступен в PATH.");
 
     /// <summary>Подсказка к типичным сетевым отказам YouTube.</summary>
-    private static string NetworkHint(string stderr) =>
-        stderr.Contains("429") || stderr.Contains("403") || stderr.Contains("Sign in to confirm", StringComparison.OrdinalIgnoreCase)
-            ? "\n\nВозможно, включён VPN: YouTube часто ограничивает адреса VPN-сервисов. Отключите VPN и повторите."
-            : "";
+    private static string NetworkHint(string stderr)
+    {
+        bool Has(string t) => stderr.Contains(t, StringComparison.OrdinalIgnoreCase);
+        bool auth = CookiesBrowser is not null || CookiesFile is not null;
+        if (Has("Could not copy") || Has("database is locked") || Has("DPAPI") || Has("Failed to decrypt") || Has("could not find") && Has("cookies"))
+            return "\n\nНе удалось прочитать вход из браузера. Полностью закройте браузер (включая значок в области уведомлений) и повторите. " +
+                   "Браузеры на основе Chromium (Brave, Chrome, Edge) в новых версиях защищают свои данные от чтения другими программами — " +
+                   "если после закрытия браузера ошибка остаётся, выберите способ «Файл cookies.txt».";
+        if (Has("members-only") || Has("Join this channel") || Has("members only"))
+            return auth
+                ? "\n\nРолик доступен только спонсорам канала, а сохранённый вход доступа не дал. Нажмите «Сменить аккаунт или выйти…» и войдите в тот аккаунт YouTube, у которого есть спонсорство этого канала."
+                : "\n\nРолик доступен только спонсорам канала. Выберите выше «Вход в YouTube» → «Аккаунт Google — вход в окне программы» и войдите в аккаунт, у которого есть спонсорство.";
+        if (Has("Sign in to confirm") || Has("Private video") || Has("age-restricted") || Has("confirm your age"))
+            return auth ? "\n\nYouTube требует вход, а сохранённый вход не подошёл. Нажмите «Сменить аккаунт или выйти…» и войдите заново."
+                        : "\n\nYouTube требует вход в аккаунт. Выберите выше «Вход в YouTube» → «Аккаунт Google — вход в окне программы». Если включён VPN, YouTube тоже может требовать вход — попробуйте отключить его.";
+        if (Has("429") || Has("403"))
+            return "\n\nВозможно, включён VPN: YouTube часто ограничивает адреса VPN-сервисов. Отключите VPN и повторите.";
+        return "";
+    }
+
+    /// <summary>Вход в YouTube через браузер: имя для yt-dlp (brave, chrome, edge, firefox, opera, vivaldi) или null.</summary>
+    public static string? CookiesBrowser { get; set; }
+
+    /// <summary>Вход в YouTube через файл cookies.txt (формат Netscape) или null.</summary>
+    public static string? CookiesFile { get; set; }
+
+    /// <summary>
+    /// Добавляет к вызову yt-dlp сведения о входе. Данные входа читает сам yt-dlp на этом компьютере
+    /// и использует только для запросов к YouTube; AudioMark их не читает, не хранит и никуда не передаёт.
+    /// </summary>
+    private static List<string> Auth(IEnumerable<string> args)
+    {
+        var list = new List<string>();
+        if (CookiesFile is { Length: > 0 } f && File.Exists(f)) list.AddRange(["--cookies", f]);
+        else if (CookiesBrowser is { Length: > 0 } b) list.AddRange(["--cookies-from-browser", b]);
+        list.AddRange(args);
+        return list;
+    }
 
     public static bool IsAvailable => Tools.YtDlp is not null;
 
     public static async Task<YtInfo> FetchInfoAsync(string url, CancellationToken ct)
     {
-        var r = await ProcessRunner.RunAsync(Exe, ["-J", "--no-playlist", "--no-warnings", "--encoding", "utf-8", url], ct, env: Env).ConfigureAwait(false);
+        var r = await ProcessRunner.RunAsync(Exe, Auth(["-J", "--no-playlist", "--no-warnings", "--encoding", "utf-8", url]), ct, env: Env).ConfigureAwait(false);
         if (r.ExitCode != 0 || r.StdOut.Length == 0)
             throw new InvalidOperationException("yt-dlp не смог получить сведения по ссылке:\n" + ProcessRunner.LastLines(r.StdErr, 4) + NetworkHint(r.StdErr));
         using var doc = JsonDocument.Parse(r.StdOut);
@@ -120,9 +154,21 @@ public static partial class YtDlp
                 if (S(f, "language") is { Length: > 0 } lang) note = (note + " " + lang).Trim();
                 int ch = (int)D(f, "audio_channels");
                 if (ch > 2) note = (note + $" · {ch} кан. (объёмный)").Trim(' ', '·');
-                info.AudioFormats.Add(new YtFormat(S(f, "format_id") ?? "", S(f, "ext") ?? "", acodec.Split('.')[0], D(f, "abr"), size, note));
+                bool original = note.Contains("original", StringComparison.OrdinalIgnoreCase);
+                info.AudioFormats.Add(new YtFormat(S(f, "format_id") ?? "", S(f, "ext") ?? "", acodec.Split('.')[0], D(f, "abr"), size, note, S(f, "language") ?? "", original));
             }
         }
+        // Оставляем только то, что нужно для лекций: звук в MP4A (M4A), оригинальную (не дублированную) дорожку,
+        // обычное стерео/моно без сжатия динамики. Каждый фильтр применяется, только если после него что-то остаётся.
+        void Keep(Func<YtFormat, bool> pred)
+        {
+            if (info.AudioFormats.Any(pred) && !info.AudioFormats.All(pred)) info.AudioFormats.RemoveAll(f => !pred(f));
+        }
+        Keep(f => f.Ext == "m4a" && f.Codec == "mp4a");
+        if (info.AudioFormats.Any(f => f.Original)) Keep(f => f.Original);
+        else Keep(f => f.Language.StartsWith("ru", StringComparison.OrdinalIgnoreCase));
+        Keep(f => !f.Note.Contains("объёмный"));
+        Keep(f => !f.Note.Contains("DRC"));
         info.AudioFormats.Sort((a, b) =>
         {
             // сначала обычные (моно/стерео, без DRC) дорожки M4A, затем по убыванию битрейта
@@ -195,7 +241,7 @@ public static partial class YtDlp
                 author ? "--write-subs" : "--write-auto-subs", "--sub-langs", lang, "--sub-format", "vtt/best", "--sleep-subtitles", "1",
                 "-o", System.IO.Path.Combine(dir, stem.Replace("%", "%%") + ".%(ext)s"), info.Url
             };
-            var rs = await ProcessRunner.RunAsync(Exe, args, ct, env: Env).ConfigureAwait(false);
+            var rs = await ProcessRunner.RunAsync(Exe, Auth(args), ct, env: Env).ConfigureAwait(false);
             sub = FindSub();
             if (sub is not null) return (sub, kind, null);
             lastErr = ProcessRunner.LastLines(rs.StdErr, 2);
@@ -227,7 +273,7 @@ public static partial class YtDlp
         // Шаг 1: только звук. Сбой при получении субтитров не должен мешать загрузке звука.
         progress?.Report(new OpProgress(0, "Загрузка звуковой дорожки"));
         var audioArgs = new List<string>(common) { "-f", format.Id, "--progress-template", "download:AMPROG %(progress._percent_str)s %(progress._eta_str)s", info.Url };
-        var r = await ProcessRunner.RunAsync(Exe, audioArgs, ct, onOut: line =>
+        var r = await ProcessRunner.RunAsync(Exe, Auth(audioArgs), ct, onOut: line =>
         {
             var m = ProgressRx().Match(line);
             if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var pct))

@@ -68,13 +68,16 @@ public partial class MainWindow : Window
 
         Timeline.SubtitleFontSize = s.SubtitleFontSize;
         Timeline.AutoHeight = s.AutoWaveHeight;
+        Timeline.UserSubHeight = s.SubtitleLaneHeight;
+        Timeline.SubHeightChanged += () => { App.Settings.SubtitleLaneHeight = Timeline.UserSubHeight; Notify(Timeline.UserSubHeight > 0 ? "Высота поля текста изменена. Двойной щелчок по границе — вернуть размер по умолчанию." : "Размер поля текста — по умолчанию."); };
         CueText.FontSize = s.SubtitleFontSize + 2;
         Timeline.ViewChanged += SyncScrollBar;
         Timeline.SelectionChanged += OnSelectionChanged;
         Timeline.UserSeek += OnUserSeek;
         Timeline.CueEditRequested += EditCue;
         Timeline.SplitRequested += pos => SplitAt(pos);
-        Timeline.MarkerMoved += (id, pos) => Apply(EditEngine.MoveMarker(_doc!.State, id, pos), "Перемещение границы трека");
+        Timeline.MarkerMoved += (id, isEnd, pos) => Apply(EditEngine.MoveRegionEdge(_doc!.State, id, isEnd, pos), isEnd ? "Перемещение метки конца" : "Перемещение метки начала");
+        Timeline.RegionClicked += m => { Timeline.SetSelection(m.Pos, m.End); };
         Timeline.TrackRenameRequested += RenameTrack;
         Timeline.ContextRequested += ShowContextMenu;
 
@@ -142,6 +145,7 @@ public partial class MainWindow : Window
         Add("open", "Открыть…", OpenDialog, Idle, "open", "Открыть аудио, видео или проект", null, (Key.O, C));
         Add("openUrl", "Импорт по ссылке…", ImportUrl, Idle, "link", "Импорт звука и русских субтитров по ссылке YouTube", null, (Key.U, C));
         Add("importSubs", "Импортировать субтитры SRT/VTT…", ImportSubtitles, HasDoc, "subs", null, null, (Key.I, CS));
+        Add("transcribe", "Расшифровать звук локальной моделью…", TranscribeAudio, HasDoc, "subs", "Локальное распознавание речи (Parakeet v3 или GigaAM v3) — точнее автоматических субтитров YouTube", null, (Key.F10, N));
         Add("fetchSubs", "Загрузить субтитры по ссылке…", FetchSubtitlesByUrl, HasDoc, "link");
         Add("save", "Сохранить проект", () => SaveProject(false), HasDoc, "save", "Сохранить проект", null, (Key.S, C));
         Add("saveAs", "Сохранить проект как…", () => SaveProject(true), HasDoc, null, null, null, (Key.S, CS));
@@ -186,11 +190,12 @@ public partial class MainWindow : Window
         Add("zoomSel", "Приблизить выделение", () => Timeline.ZoomToRange(Timeline.SelStart, Timeline.SelEnd), HasSel, "fitsel", "Показать выделенный участок целиком", null, (Key.E, C));
         Add("zoomAll", "Показать всю лекцию", () => Timeline.ZoomAll(), HasDoc, "fitall", "Показать всю лекцию", null, (Key.D0, C), (Key.NumPad0, C));
         Add("waveAuto", "Автоматическая высота волны", () => { Timeline.AutoHeight = !Timeline.AutoHeight; App.Settings.AutoWaveHeight = Timeline.AutoHeight; Timeline.VerticalGain = 1; }, null, null, null, () => Timeline.AutoHeight);
+        Add("subsReset", "Высота поля текста по умолчанию", () => { Timeline.UserSubHeight = -1; App.Settings.SubtitleLaneHeight = -1; }, null);
         Add("waveUp", "Увеличить волну по вертикали", () => Timeline.VerticalGain *= 1.4, HasDoc, null, null, null, (Key.Up, C));
         Add("waveDown", "Уменьшить волну по вертикали", () => Timeline.VerticalGain /= 1.4, HasDoc, null, null, null, (Key.Down, C));
         Add("fontUp", "Крупнее текст субтитров", () => SetSubFont(App.Settings.SubtitleFontSize + 1), null, null, null, null, (Key.OemPlus, CS), (Key.Add, CS));
         Add("fontDown", "Мельче текст субтитров", () => SetSubFont(App.Settings.SubtitleFontSize - 1), null, null, null, null, (Key.OemMinus, CS), (Key.Subtract, CS));
-        Add("tracksPanel", "Панель треков", () => ToggleTracksPanel(), null, "tracks", "Показать или скрыть список треков", () => TracksPanel.Visibility == Visibility.Visible, (Key.F6, N));
+        Add("tracksPanel", "Панель отрезков", () => ToggleTracksPanel(), null, "tracks", "Показать или скрыть список отрезков", () => TracksPanel.Visibility == Visibility.Visible, (Key.F6, N));
         foreach (var (key, title) in App.Themes)
         {
             var k = key;
@@ -198,14 +203,17 @@ public partial class MainWindow : Window
         }
 
         // Треки
-        Add("marker", "Поставить границу трека", () => AddMarkerAt(CurrentPos()), HasDoc, "marker", "Поставить границу трека у курсора (ничего не удаляет)", null, (Key.M, N), (Key.B, C));
-        Add("removeMarker", "Удалить границу текущего трека", RemoveMarkerAtCursor, () => HasDoc() && CurrentTrack()?.MarkerId is not null, null, null, null, (Key.M, S));
-        Add("renameTrack", "Переименовать текущий трек…", () => RenameTrack(CurrentTrack()?.MarkerId), HasDoc, null, null, null, (Key.R, C));
-        Add("selectTrack", "Выделить текущий трек", () => { if (CurrentTrack() is { } t) Timeline.SetSelection(t.Start, t.End); }, HasDoc, null, null, null, (Key.T, C));
-        Add("playTrackStart", "Прослушать начало трека", () => { if (CurrentTrack() is { } t) PlayRange(t.Start, Math.Min(t.End, t.Start + Sec(6))); }, HasDoc, null, null, null, (Key.OemOpenBrackets, N));
-        Add("playTrackEnd", "Прослушать конец трека", () => { if (CurrentTrack() is { } t) PlayRange(Math.Max(t.Start, t.End - Sec(6)), t.End); }, HasDoc, null, null, null, (Key.OemCloseBrackets, N));
-        Add("prevTrack", "К началу предыдущего трека", () => JumpTrack(-1), HasDoc, null, null, null, (Key.PageUp, N));
-        Add("nextTrack", "К началу следующего трека", () => JumpTrack(1), HasDoc, null, null, null, (Key.PageDown, N));
+        Add("marker", "Поставить метку отрезка (начало, затем конец)", () => MarkSegmentAt(CurrentPos()), HasDoc, "marker", "Метка отрезка: первая — начало, вторая — конец. После второй отрезок открывается в отдельном окне", null, (Key.M, N), (Key.B, C));
+        Add("aiMark", "Разметить вопросы с помощью ИИ…", AiMarkQuestions, HasCues, "effects", "Локальная модель находит по тексту, где начинаются вопросы, и расставляет отрезки. Метки потом можно поправить", null, (Key.F9, N));
+        Add("regionFromSel", "Запомнить выделение как отрезок в списке", RegionFromSelection, HasSel);
+        Add("exportRegion", "Открыть текущий отрезок в отдельном окне…", () => { if (CurrentTrack() is { } t) ExportRegion(t); }, () => HasDoc() && CurrentTrack() is not null, "export", null, null, (Key.Return, C));
+        Add("removeMarker", "Удалить текущий отрезок (звук остаётся)", RemoveMarkerAtCursor, () => HasDoc() && CurrentTrack() is not null, null, null, null, (Key.M, S));
+        Add("renameTrack", "Переименовать текущий отрезок…", () => RenameTrack(CurrentTrack()?.MarkerId), () => HasDoc() && CurrentTrack() is not null, null, null, null, (Key.R, C));
+        Add("selectTrack", "Выделить текущий отрезок", () => { if (CurrentTrack() is { } t) Timeline.SetSelection(t.Start, t.End); }, () => HasDoc() && CurrentTrack() is not null, null, null, null, (Key.T, C));
+        Add("playTrackStart", "Прослушать начало отрезка", () => { if (CurrentTrack() is { } t) PlayRange(t.Start, Math.Min(t.End, t.Start + Sec(6))); }, () => HasDoc() && CurrentTrack() is not null, null, null, null, (Key.OemOpenBrackets, N));
+        Add("playTrackEnd", "Прослушать конец отрезка", () => { if (CurrentTrack() is { } t) PlayRange(Math.Max(t.Start, t.End - Sec(6)), t.End); }, () => HasDoc() && CurrentTrack() is not null, null, null, null, (Key.OemCloseBrackets, N));
+        Add("prevTrack", "К началу предыдущего отрезка", () => JumpTrack(-1), HasDoc, null, null, null, (Key.PageUp, N));
+        Add("nextTrack", "К началу следующего отрезка", () => JumpTrack(1), HasDoc, null, null, null, (Key.PageDown, N));
 
         // Воспроизведение
         Add("play", "Воспроизвести / пауза", PlayPause, HasDocAny, "play", "Воспроизведение: выделенный участок, а без выделения — с курсора. Повторное нажатие — пауза", null, (Key.Space, N));
@@ -237,9 +245,9 @@ public partial class MainWindow : Window
         [
             ("_Файл", ["open", "openUrl", "importSubs", "-", "save", "saveAs", "-", "saveFragment", "cutSave", "export", "-", "#recent", "-", "close", "exit"]),
             ("_Правка", ["undo", "redo", "-", "cut", "copy", "paste", "delete", "split", "-", "markIn", "markOut", "selectAll", "selectNone", "selectCue", "goto", "-", "find", "findNext", "findPrev"]),
-            ("_Субтитры", ["editText", "editCue", "addCue", "-", "nextReview", "prevReview", "-", "importSubs2", "fetchSubs", "offset", "-", "fontUp", "fontDown"]),
-            ("_Треки", ["marker", "removeMarker", "renameTrack", "selectTrack", "-", "playTrackStart", "playTrackEnd", "prevTrack", "nextTrack", "-", "tracksPanel"]),
-            ("_Вид", ["toolSelect", "toolScissors", "toolZoom", "-", "zoomIn", "zoomOut", "zoomSel", "zoomAll", "-", "waveAuto", "waveUp", "waveDown", "-", "tracksPanel", "-", "themeCoffee", "themeSpruce", "themeMidnight", "themeClaude", "themePaper"]),
+            ("_Субтитры", ["editText", "editCue", "addCue", "-", "nextReview", "prevReview", "-", "transcribe", "importSubs2", "fetchSubs", "offset", "-", "fontUp", "fontDown"]),
+            ("_Отрезки", ["marker", "aiMark", "regionFromSel", "exportRegion", "-", "removeMarker", "renameTrack", "selectTrack", "-", "playTrackStart", "playTrackEnd", "prevTrack", "nextTrack", "-", "tracksPanel"]),
+            ("_Вид", ["toolSelect", "toolScissors", "toolZoom", "-", "zoomIn", "zoomOut", "zoomSel", "zoomAll", "-", "waveAuto", "waveUp", "waveDown", "subsReset", "-", "tracksPanel", "-", "themeCoffee", "themeSpruce", "themeMidnight", "themeClaude", "themePaper"]),
             ("В_оспроизведение", ["play", "playSel", "stop", "loop", "-", "home", "end", "back1", "fwd1", "back5", "fwd5", "prevCue", "nextCue"]),
             ("_Звук", ["effects"]),
             ("_Справка", ["help", "journal", "clearCache", "-", "about"]),
@@ -405,7 +413,13 @@ public partial class MainWindow : Window
     private long Sec(double s) => _doc is null ? 0 : _doc.ToFrames(s);
     private long CurrentPos() => _player.IsActive && !_player.IsFilePreview ? _player.Position : Timeline.CursorPos;
     private Cue? CueAtCursor() => _doc?.State.CueAt(CurrentPos());
-    private Track? CurrentTrack() => _doc?.State.GetTracks().LastOrDefault(t => t.Start <= Math.Min(CurrentPos(), Math.Max(0, _doc.State.Length - 1)));
+    /// <summary>Отрезок, в котором стоит курсор (самый короткий, если отрезки вложены), иначе null.</summary>
+    private Track? CurrentTrack()
+    {
+        if (_doc is null) return null;
+        long pos = CurrentPos();
+        return _doc.State.GetTracks().Where(t => t.Start <= pos && pos < t.End).OrderBy(t => t.Length).FirstOrDefault();
+    }
 
     private void SetStatus(string text) => StatusText.Text = text;
 
@@ -565,6 +579,8 @@ public partial class MainWindow : Window
     {
         TracksList.Children.Clear();
         if (_doc is null || TracksPanel.Visibility != Visibility.Visible) return;
+        if (_doc.State.GetTracks().Count == 0)
+            TracksList.Children.Add(Ui.Text("Список пуст. «Отрезки → Разметить вопросы с помощью ИИ» (F9) расставит отрезки по вопросам автоматически. Вручную: M — начало, M — конец, отрезок сразу открывается в отдельном окне.", 12.5, true).Margin(6, 6, 6, 0));
         foreach (var t in _doc.State.GetTracks())
         {
             var track = t;
@@ -589,12 +605,20 @@ public partial class MainWindow : Window
                 b.Click += (_, e) => { e.Handled = true; a(); };
                 return b;
             }
-            btns.Children.Add(Small("play", "Прослушать начало трека", () => PlayRange(track.Start, Math.Min(track.End, track.Start + Sec(6)))));
-            btns.Children.Add(Small("playsel", "Прослушать конец трека", () => PlayRange(Math.Max(track.Start, track.End - Sec(6)), track.End)));
-            btns.Children.Add(Small("edit", "Переименовать трек", () => RenameTrack(track.MarkerId)));
+            btns.Children.Add(Small("play", "Прослушать начало отрезка", () => PlayRange(track.Start, Math.Min(track.End, track.Start + Sec(6)))));
+            btns.Children.Add(Small("playsel", "Прослушать конец отрезка", () => PlayRange(Math.Max(track.Start, track.End - Sec(6)), track.End)));
+            btns.Children.Add(Small("edit", "Переименовать отрезок", () => RenameTrack(track.MarkerId)));
             if (track.MarkerId is int mid)
-                btns.Children.Add(Small("close", "Удалить границу (трек сольётся с предыдущим, звук не удаляется)", () => Apply(EditEngine.RemoveMarker(_doc.State, mid), "Удаление границы трека")));
+                btns.Children.Add(Small("close", "Удалить отрезок из списка (звук лекции не удаляется)", () => Apply(EditEngine.RemoveMarker(_doc.State, mid), "Удаление отрезка")));
             g.Children.Add(btns.At(0, 1));
+            var exportBtn = Ui.Button("Открыть…", () => ExportRegion(track), true, "export");
+            exportBtn.Margin = new Thickness(0, 8, 0, 0);
+            exportBtn.MinHeight = 28;
+            exportBtn.Padding = new Thickness(12, 3, 12, 3);
+            exportBtn.HorizontalAlignment = HorizontalAlignment.Left;
+            exportBtn.Focusable = false;
+            exportBtn.ToolTip = "Открыть отрезок: волна, весь текст с правкой, прослушивание и экспорт звука с текстом";
+            sp.Children.Add(exportBtn);
             card.Child = g;
             card.MouseLeftButtonDown += (_, e) =>
             {
@@ -704,19 +728,19 @@ public partial class MainWindow : Window
 
         if (hit.Zone == TimelineZone.Markers)
         {
-            var track = _doc.State.GetTracks().LastOrDefault(t => t.Start <= hit.Frame);
-            if (hit.Marker is not null) track = _doc.State.GetTracks().FirstOrDefault(t => t.MarkerId == hit.Marker.Id) ?? track;
+            var track = hit.Marker is null ? null : _doc.State.GetTracks().FirstOrDefault(t => t.MarkerId == hit.Marker.Id);
             if (track is not null)
             {
-                Item($"Переименовать трек «{track.Name}»…", () => RenameTrack(track.MarkerId), "edit");
-                Item("Выделить трек", () => Timeline.SetSelection(track.Start, track.End));
-                Item("Прослушать начало трека", () => PlayRange(track.Start, Math.Min(track.End, track.Start + Sec(6))), "play");
-                Item("Прослушать конец трека", () => PlayRange(Math.Max(track.Start, track.End - Sec(6)), track.End), "playsel");
+                Item($"Открыть «{track.Name}» в отдельном окне…", () => ExportRegion(track), "export");
+                Item("Переименовать отрезок…", () => RenameTrack(track.MarkerId), "edit");
+                Item("Выделить отрезок", () => Timeline.SetSelection(track.Start, track.End));
+                Item("Прослушать начало отрезка", () => PlayRange(track.Start, Math.Min(track.End, track.Start + Sec(6))), "play");
+                Item("Прослушать конец отрезка", () => PlayRange(Math.Max(track.Start, track.End - Sec(6)), track.End), "playsel");
                 if (track.MarkerId is int mid)
-                    Item("Удалить границу трека", () => Apply(EditEngine.RemoveMarker(_doc.State, mid), "Удаление границы трека"), "close");
+                    Item("Удалить отрезок (звук остаётся)", () => Apply(EditEngine.RemoveMarker(_doc.State, mid), "Удаление отрезка"), "close");
                 menu.Items.Add(new Separator());
             }
-            Item($"Поставить границу трека здесь ({at})", () => AddMarkerAt(hit.Frame), "marker");
+            Item(Timeline.MarkIn >= 0 ? $"Поставить метку конца здесь ({at})" : $"Поставить метку начала здесь ({at})", () => MarkSegmentAt(hit.Frame), "marker");
         }
         else
         {
@@ -729,7 +753,17 @@ public partial class MainWindow : Window
                 Item("Удалить реплику (только текст)", () => Apply(EditEngine.RemoveCue(_doc.State, cue.Id), "Удаление реплики"), "close");
                 menu.Items.Add(new Separator());
             }
-            bool inSel = Timeline.HasSelection && hit.Frame >= Timeline.SelStart && hit.Frame <= Timeline.SelEnd;
+            var region = _doc.State.GetTracks().Where(t => t.Start <= hit.Frame && hit.Frame < t.End).OrderBy(t => t.Length).FirstOrDefault();
+            if (region is not null)
+            {
+                Item($"Открыть «{region.Name}» в отдельном окне…", () => ExportRegion(region), "export");
+                Item("Переименовать отрезок…", () => RenameTrack(region.MarkerId), "edit");
+                Item("Прослушать отрезок", () => PlayRange(region.Start, region.End), "play");
+                if (region.MarkerId is int rid)
+                    Item("Удалить отрезок (звук остаётся)", () => Apply(EditEngine.RemoveMarker(_doc.State, rid), "Удаление отрезка"), "close");
+                menu.Items.Add(new Separator());
+            }
+            bool inSel = Timeline.HasSelection && hit.Frame >= Timeline.SelStart && hit.Frame <= Timeline.SelEnd && region is null;
             if (inSel)
             {
                 CmdItem("playSel");
@@ -741,6 +775,7 @@ public partial class MainWindow : Window
                 CmdItem("cutSave");
                 menu.Items.Add(new Separator());
                 CmdItem("editText");
+                CmdItem("regionFromSel");
                 CmdItem("zoomSel");
                 CmdItem("addCue");
             }
@@ -748,7 +783,7 @@ public partial class MainWindow : Window
             {
                 Item($"Воспроизвести отсюда ({at})", () => { Timeline.SetCursor(hit.Frame, true, false); StartPlay(hit.Frame); }, "play");
                 Item("Разделить здесь", () => SplitAt(hit.Frame), "split");
-                Item("Поставить границу трека здесь", () => AddMarkerAt(hit.Frame), "marker");
+                Item(Timeline.MarkIn >= 0 ? "Поставить метку конца здесь" : "Поставить метку начала здесь", () => MarkSegmentAt(hit.Frame), "marker");
                 Item("Вставить здесь", () => PasteAt(hit.Frame), "paste", _clipboard is not null);
             }
         }

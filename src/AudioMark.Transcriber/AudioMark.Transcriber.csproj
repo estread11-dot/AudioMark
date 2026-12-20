@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Процесс-исполнитель распознавания речи (sherpa-onnx: Parakeet v3, GigaAM v3). Перенесён из проекта TubeAnswers. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <AssemblyName>AudioMark.Transcriber</AssemblyName>
+    <RootNamespace>AudioMark.Transcriber</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="org.k2fsa.sherpa.onnx" Version="1.13.8" />
+    <!-- Нативные DLL из NuGet — сборка для процессора; CUDA-сборка грузится из папки runtime. -->
+    <PackageReference Include="org.k2fsa.sherpa.onnx.runtime.win-x64" Version="1.13.8" ExcludeAssets="all" />
+  </ItemGroup>
+</Project>

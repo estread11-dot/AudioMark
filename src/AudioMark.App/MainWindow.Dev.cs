@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -72,6 +72,16 @@ public partial class MainWindow
             }
             Log($"OK: 200 шагов масштаба/прокрутки за {sw.ElapsedMilliseconds} мс, худший шаг {worst:0.0} мс");
 
+            double keepSub = Timeline.UserSubHeight;
+            Timeline.ZoomToRange(2826L * R, 2866L * R);
+            Timeline.UserSubHeight = Timeline.ActualHeight * 0.55;
+            await Task.Delay(200);
+            Snap(this, Path.Combine(dir, "20-tall-text.png"));
+            // узкие реплики: весь текст должен оставаться видимым
+            Timeline.ZoomToRange(2790L * R, 2900L * R);
+            await Task.Delay(200);
+            Snap(this, Path.Combine(dir, "25-narrow-cues.png"));
+            Timeline.UserSubHeight = keepSub;
             Timeline.SetSelection(2831L * R, 2905L * R);
             Timeline.ZoomToRange(2826L * R, 2866L * R);
             await Task.Delay(200);
@@ -100,17 +110,38 @@ public partial class MainWindow
             await SnapDialog(new CueDialog(this, doc, reviewCue, (_, _) => { }), Path.Combine(dir, "05-cue-dialog.png"));
             _cmds["undo"].Run();
 
-            foreach (var (sec, name) in new[] { (600, "Введение"), (1500, "Основная часть"), (2831, "Вопросы слушателей") })
+            // две метки M → один отрезок; затем ещё один
+            Timeline.SetCursor(1193L * R);
+            _cmds["marker"].Run();
+            Log($"OK: первая метка стоит: {Timeline.MarkIn == 1193L * R}, отрезков в списке: {doc.State.GetTracks().Count}");
+            // вторая метка открывает окно отрезка; закрываем его «как кнопкой Назад» и проверяем, что метки стёрлись
+            bool opened = false;
+            var closer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
+            closer.Tick += (_, _) =>
             {
-                Timeline.SetCursor((long)sec * R);
-                _cmds["marker"].Run();
-                var m = doc.State.Markers.First(x => x.Pos == (long)sec * R);
-                Apply(EditEngine.RenameTrack(doc.State, m.Id, name), "Переименование трека");
-            }
+                closer.Stop();
+                var w = Application.Current.Windows.OfType<ExportDialog>().FirstOrDefault();
+                if (w is null) return;
+                opened = true;
+                Snap(w, Path.Combine(dir, "22-segment-window.png"));
+                w.Close();
+            };
+            closer.Start();
+            Timeline.SetCursor(1368L * R);
+            _cmds["marker"].Run();
+            await Task.Delay(300);
+            Log($"{(opened && Timeline.MarkIn < 0 && !Timeline.HasSelection && doc.State.GetTracks().Count == 0 ? "OK" : "FAIL")}: вторая метка открыла окно отрезка: {opened}; после «Назад» метка начала снята: {Timeline.MarkIn < 0}, выделение снято: {!Timeline.HasSelection}, в списке отрезков: {doc.State.GetTracks().Count}");
+            Snap(this, Path.Combine(dir, "23-after-back.png"));
+            Apply(EditEngine.AddRegion(doc.State, 1193L * R, 1368L * R, "Скоро вы научитесь"), "Отрезок");
+            Apply(EditEngine.AddRegion(doc.State, 2831L * R, 2905L * R, "Вопросы слушателей"), "Отрезок");
+            Timeline.SetSelection(1193L * R, 1368L * R);
+            Timeline.ZoomToRange(1150L * R, 1420L * R);
+            await Task.Delay(250);
+            Snap(this, Path.Combine(dir, "21-region.png"));
             Timeline.ZoomAll();
             await Task.Delay(250);
             Snap(this, Path.Combine(dir, "06-tracks.png"));
-            Log($"OK: границ {doc.State.Markers.Length}, треков {doc.State.GetTracks().Count}, длина не изменилась: {doc.State.Length == lenBefore}");
+            Log($"OK: отрезков в списке {doc.State.GetTracks().Count} (ожидалось 2), длина не изменилась: {doc.State.Length == lenBefore}");
 
             SearchBox.Text = "номер 57";
             await Task.Delay(250);
@@ -123,8 +154,26 @@ public partial class MainWindow
             await SnapDialog(new ExportDialog(this, doc, ExportMode.Export, 2831L * R, 2905L * R, "Фрагмент"), Path.Combine(dir, "09-export-dialog.png"));
             await SnapDialog(new EffectsDialog(this, doc.Effects, _ => Task.CompletedTask, () => { }), Path.Combine(dir, "10-effects-dialog.png"));
             await SnapDialog(new TextEditorDialog(this, doc, 2831L * R, 2905L * R, (_, _) => { }, () => { }), Path.Combine(dir, "19-text-editor.png"));
+            var aiModels = await LocalAi.ListModelsAsync(default);
+            Log($"OK: локальных моделей найдено: {aiModels.Count}");
+            var swAi = System.Diagnostics.Stopwatch.StartNew();
+            var aiDlg = new AiDialog(this, doc, true, "(00:47:11 – 00:48:25)");
+            aiDlg.Show();
+            Log($"{(swAi.ElapsedMilliseconds < 1500 ? "OK" : "FAIL")}: окно разметки открылось за {swAi.ElapsedMilliseconds} мс");
+            await Task.Delay(1200);
+            Snap(aiDlg, Path.Combine(dir, "24-ai-dialog.png"));
+            aiDlg.Close();
             await SnapDialog(new AboutDialog(this), Path.Combine(dir, "11-about.png"));
             await SnapDialog(new YoutubeDialog(this), Path.Combine(dir, "12-youtube-dialog.png"));
+
+            // окно входа: проверяем, что встроенный браузер запускается и открывает страницу входа Google
+            var login = new YoutubeLoginWindow(this);
+            login.Show();
+            for (int i = 0; i < 80 && (login.CurrentUrl is null || login.CurrentUrl.StartsWith("about:")); i++) await Task.Delay(250);
+            await Task.Delay(1500);
+            var host = login.CurrentUrl is null ? "(не запустился)" : new Uri(login.CurrentUrl).Host;
+            Log($"{(host.EndsWith("google.com") ? "OK" : "FAIL")}: окно входа открыло страницу на {host}; статус: {login.StatusText}");
+            login.Close();
 
             // воспроизведение: проверяем, что устройство открывается и позиция движется
             Timeline.SetCursor(2831L * R);

@@ -15,6 +15,16 @@
 4. yt-dlp в комплект НЕ входит. Если он установлен на компьютере, AudioMark вызывает его
    только для импорта по ссылке. Лицензия yt-dlp: The Unlicense, https://github.com/yt-dlp/yt-dlp
 
-5. Установщик создан с помощью Inno Setup (https://jrsoftware.org/isinfo.php).
+5. sherpa-onnx (модуль распознавания речи, папка transcriber) — лицензия Apache 2.0,
+   https://github.com/k2-fsa/sherpa-onnx
+
+6. Microsoft Edge WebView2 (окно входа в аккаунт YouTube) — загрузчик распространяется по лицензии Microsoft
+   (BSD-подобная), https://www.nuget.org/packages/Microsoft.Web.WebView2 ; сам компонент WebView2 входит в Windows 11.
+
+7. Модели распознавания речи в комплект НЕ входят. Программа использует модели, уже установленные на компьютере:
+   NVIDIA Parakeet TDT 0.6B v3 (лицензия CC-BY-4.0), GigaAM v3 (лицензия MIT), а также библиотеки NVIDIA cuDNN и cuBLAS
+   (лицензии NVIDIA). Локальные серверы моделей Ollama и LM Studio — отдельные программы, в комплект не входят.
+
+8. Установщик создан с помощью Inno Setup (https://jrsoftware.org/isinfo.php).
 
 Установщик и программа не имеют цифровой подписи.

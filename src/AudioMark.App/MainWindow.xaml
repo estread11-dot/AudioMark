@@ -62,8 +62,8 @@
             <Border x:Name="TracksPanel" Grid.Column="1" Width="330" Visibility="Collapsed" Background="{DynamicResource Panel}"
                     BorderBrush="{DynamicResource Border}" BorderThickness="1,0,0,0">
                 <DockPanel>
-                    <TextBlock DockPanel.Dock="Top" Text="ТРЕКИ" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" Margin="14,12,14,2"/>
-                    <TextBlock DockPanel.Dock="Top" Text="Границы ставите вы сами (клавиша M). Программа не режет лекцию по паузам." TextWrapping="Wrap"
+                    <TextBlock DockPanel.Dock="Top" Text="ОТРЕЗКИ" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" Margin="14,12,14,2"/>
+                    <TextBlock DockPanel.Dock="Top" Text="Отрезки, которые вы решили запомнить, чтобы вернуться к ним позже." TextWrapping="Wrap"
                                Foreground="{DynamicResource TextDim}" FontSize="12" Margin="14,0,14,8"/>
                     <ScrollViewer VerticalScrollBarVisibility="Auto">
                         <StackPanel x:Name="TracksList" Margin="8,0,8,8"/>

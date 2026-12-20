@@ -167,7 +167,7 @@ public sealed class ExportDialog : ThemedWindow
         bool hasSel = selB > selA;
         SetupDialog(owner, mode switch
         {
-            ExportMode.Fragment => "Сохранить фрагмент",
+            ExportMode.Fragment => "Отрезок: прослушать, исправить текст и экспортировать",
             ExportMode.CutFragment => "Вырезать и сохранить",
             _ => "Экспорт"
         }, 640);
@@ -183,7 +183,8 @@ public sealed class ExportDialog : ThemedWindow
             var tracks = st.GetTracks();
             _scopeSel.Content = hasSel ? $"Выделенный участок ({TimeFmt.Hms(doc.ToSec(selB - selA))})" : "Выделенный участок (нет выделения)";
             _scopeSel.IsEnabled = hasSel;
-            _scopeTracks.Content = $"Размеченные треки ({tracks.Count})";
+            _scopeTracks.Content = $"Размеченные отрезки ({tracks.Count})";
+            _scopeTracks.IsEnabled = tracks.Count > 0;
             body.Children.Add(_scopeAll);
             body.Children.Add(_scopeSel);
             body.Children.Add(_scopeTracks);
@@ -197,7 +198,7 @@ public sealed class ExportDialog : ThemedWindow
             }
             var scroll = new ScrollViewer { Content = _trackList, MaxHeight = 170, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(27, 2, 0, 0) };
             body.Children.Add(scroll);
-            if (tracks.Count > 1) _scopeTracks.IsChecked = true; else if (hasSel) _scopeSel.IsChecked = true; else _scopeAll.IsChecked = true;
+            if (tracks.Count > 0) _scopeTracks.IsChecked = true; else if (hasSel) _scopeSel.IsChecked = true; else _scopeAll.IsChecked = true;
             foreach (var rb in new[] { _scopeAll, _scopeSel, _scopeTracks }) rb.Checked += (_, _) => Refresh();
             _name.Text = defaultName;
         }
@@ -268,20 +269,20 @@ public sealed class ExportDialog : ThemedWindow
         body.Children.Add(Ui.Header("Имена файлов"));
         body.Children.Add(_preview);
 
-        var ok = Ui.Button(mode switch { ExportMode.CutFragment => "Сохранить и вырезать", ExportMode.Fragment => "Сохранить", _ => "Экспортировать" }, Accept, true);
+        var ok = Ui.Button(mode switch { ExportMode.CutFragment => "Сохранить и вырезать", ExportMode.Fragment => "Экспортировать", _ => "Экспортировать" }, Accept, true);
         ok.IsDefault = true;
         _host = host;
         if (host is not null && mode != ExportMode.Export)
         {
             // Окно фрагмента: слева волна и текст отрезка, справа — параметры сохранения.
-            Width = Math.Min(1280, SystemParameters.WorkArea.Width - 40);
-            _fragPreview = new FragmentPreview(doc, selA, selB, host) { Height = 600, Margin = new Thickness(0, 0, 22, 0) };
+            Width = Math.Min(1500, SystemParameters.WorkArea.Width - 40);
+            _fragPreview = new FragmentPreview(doc, selA, selB, host) { Height = Math.Clamp(SystemParameters.WorkArea.Height - 190, 560, 760), Margin = new Thickness(0, 0, 22, 0) };
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition());
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(590) });
             grid.Children.Add(_fragPreview);
-            grid.Children.Add(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 600, Padding = new Thickness(0, 0, 8, 0) }.At(0, 1));
-            SetBody(grid, ok, Ui.Button("Отмена", Close));
+            grid.Children.Add(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = Math.Clamp(SystemParameters.WorkArea.Height - 190, 560, 760), Padding = new Thickness(0, 0, 8, 0) }.At(0, 1));
+            SetBody(grid, ok, Ui.Button("Назад", Close));
             Closed += (_, _) => host.Stop();
         }
         else SetBody(body, ok, Ui.Button("Отмена", Close));
@@ -364,7 +365,7 @@ public sealed class ExportDialog : ThemedWindow
         List<SavePlan> plans;
         try { plans = BuildPlans(true); }
         catch (Exception ex) { Dialogs.Error(this, Title, "Некорректный путь: " + ex.Message); return; }
-        if (plans.Count == 0) { Dialogs.Info(this, Title, "Не выбрано ни одного трека."); return; }
+        if (plans.Count == 0) { Dialogs.Info(this, Title, "Не выбрано ни одного отрезка."); return; }
         var dup = plans.GroupBy(p => p.AudioPath, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
         if (dup is not null)
         {

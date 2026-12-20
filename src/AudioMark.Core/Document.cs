@@ -208,8 +208,10 @@ public sealed class Document : IDisposable
         }
         var bad = data.Segments.Any(s => s.SrcStart < 0 || s.Length <= 0 || s.SrcEnd > audio.Pcm.Frames);
         if (bad) { audio.Dispose(); throw new InvalidDataException("Файл проекта содержит некорректные ссылки на исходник."); }
+        long total = data.Segments.Sum(x => x.Length);
+        var (regions, nextId) = EditEngine.UpgradeLegacyMarkers(data.Markers, data.FirstTrackName, total, data.NextId);
         var state = new EditState(data.Segments.ToImmutableArray(), data.Cues.OrderBy(c => c.Start).ToImmutableArray(),
-            data.Markers.OrderBy(m => m.Pos).ToImmutableArray(), data.FirstTrackName, data.NextId);
+            regions.ToImmutableArray(), data.FirstTrackName, nextId);
         var doc = new Document(audio, state, data.Title)
         {
             ProjectPath = path,

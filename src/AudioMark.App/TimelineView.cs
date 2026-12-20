@@ -10,7 +10,8 @@ namespace AudioMark.App;
 
 public enum TimelineTool { Select, Scissors, Zoom }
 public enum TimelineZone { Ruler, Markers, Wave, Subs }
-public sealed record TimelineHit(TimelineZone Zone, long Frame, Cue? Cue, Marker? Marker);
+/// <param name="MarkerEdge">0 — внутри отрезка, 1 — метка начала, 2 — метка конца.</param>
+public sealed record TimelineHit(TimelineZone Zone, long Frame, Cue? Cue, Marker? Marker, int MarkerEdge = 0);
 
 /// <summary>
 /// Единая шкала: линейка времени, границы треков, звуковая волна и субтитры.
@@ -54,13 +55,15 @@ public sealed class TimelineView : FrameworkElement
     private readonly Typeface _typeface = new(new FontFamily("Segoe UI Variable Text, Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
     private readonly Typeface _typefaceBold = new(new FontFamily("Segoe UI Variable Text, Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
 
-    private enum Drag { None, Select, EdgeL, EdgeR, Marker, ZoomRect }
+    private enum Drag { None, Select, EdgeL, EdgeR, Marker, ZoomRect, Splitter }
     private Drag _drag;
     private long _anchor;
     private double _downX, _lastX;
     private bool _moved;
     private int _dragMarkerId;
     private long _dragMarkerPos;
+    private bool _dragMarkerEnd;
+    private Brush _regionFill = Brushes.Transparent, _regionBand = Brushes.Transparent;
     private readonly DispatcherTimer _autoScroll;
 
     public HashSet<int> SearchHits { get; } = new();
@@ -71,7 +74,8 @@ public sealed class TimelineView : FrameworkElement
     public event Action<long>? UserSeek;
     public event Action<Cue>? CueEditRequested;
     public event Action<long>? SplitRequested;
-    public event Action<int, long>? MarkerMoved;
+    public event Action<int, bool, long>? MarkerMoved;
+    public event Action<Marker>? RegionClicked;
     public event Action<int?>? TrackRenameRequested;
     public event Action<TimelineHit>? ContextRequested;
 
@@ -123,7 +127,23 @@ public sealed class TimelineView : FrameworkElement
     public long SelStart => _selStart;
     public long SelEnd => _selEnd;
     public bool HasSelection => _selEnd > _selStart;
-    public double SubHeight => Math.Ceiling(_subFont * 1.34 * 3) + 20;
+    private double _subUser = -1;
+    private double DefaultSubHeight => Math.Ceiling(_subFont * 1.34 * 3) + 20;
+
+    /// <summary>Высота поля субтитров. Границу между волной и текстом можно перетаскивать мышью.</summary>
+    public double SubHeight => _subUser > 0
+        ? Math.Clamp(_subUser, Math.Ceiling(_subFont * 1.34) + 20, Math.Max(60, ActualHeight - RulerH - MarkerH - 60))
+        : DefaultSubHeight;
+
+    /// <summary>Высота поля текста, заданная пользователем (−1 — по умолчанию, три строки).</summary>
+    public double UserSubHeight
+    {
+        get => _subUser;
+        set { _subUser = value; _textCache.Clear(); InvalidateVisual(); }
+    }
+
+    public event Action? SubHeightChanged;
+    private double SubTop => Math.Max(RulerH + MarkerH + 40, ActualHeight - SubHeight);
 
     public TimelineTool Tool
     {
@@ -300,6 +320,9 @@ public sealed class TimelineView : FrameworkElement
         _selFill = B("SelectionFill"); _sel = B("Selection"); _cueBg = B("CueBg"); _cueCur = B("CueCurrent"); _cueSel = B("CueSelected");
         _review = B("Review"); _marker = B("MarkerBrush"); _hit = B("SearchHit"); _border = B("Border"); _accent = B("Accent");
         _cursorBrush = B("CursorLine"); _play = B("Playhead");
+        var mc = Ui.Color("MarkerBrush");
+        _regionFill = new SolidColorBrush(Color.FromArgb(0x1E, mc.R, mc.G, mc.B)); _regionFill.Freeze();
+        _regionBand = new SolidColorBrush(Color.FromArgb(0x66, mc.R, mc.G, mc.B)); _regionBand.Freeze();
         _tickPen = P(_dim, 1); _cuePen = P(B("CueBorder"), 1); _cueSelPen = P(_sel, 2); _reviewPen = P(_review, 1.6, new DashStyle([3, 2], 0));
         _hitPen = P(_hit, 1.5); _hitActivePen = P(_hit, 3); _selPen = P(_sel, 2); _cursorPen = P(_cursorBrush, 1.2);
         _markerPen = P(_marker, 1.6); _splitPen = P(B("SplitLine"), 1, new DashStyle([2, 3], 0)); _borderPen = P(_border, 1);
@@ -342,6 +365,8 @@ public sealed class TimelineView : FrameworkElement
         DrawTracks(dc, st, w, h);
         DrawCues(dc, st, w, subTop, subH);
         dc.DrawLine(_borderPen, new Point(0, Snap(subTop) - 1), new Point(w, Snap(subTop) - 1));
+        // ручка: за эту границу можно тянуть, меняя высоту волны и поля текста
+        dc.DrawRoundedRectangle(_drag == Drag.Splitter ? _accent : _dim, null, new Rect(Math.Round(w / 2) - 24, Math.Round(subTop) - 3, 48, 5), 2.5, 2.5);
         dc.DrawLine(_borderPen, new Point(0, Snap(waveTop) - 1), new Point(w, Snap(waveTop) - 1));
 
         if (HasSelection)
@@ -465,31 +490,41 @@ public sealed class TimelineView : FrameworkElement
 
     private void DrawTracks(DrawingContext dc, EditState st, double w, double h)
     {
+        void Flag(double x, bool end)
+        {
+            dc.DrawLine(_markerPen, new Point(x, RulerH + 2), new Point(x, h));
+            double d = end ? -1 : 1;
+            var flag = new StreamGeometry();
+            using (var g = flag.Open())
+            {
+                g.BeginFigure(new Point(x, RulerH + 3), true, true);
+                g.LineTo(new Point(x + 11 * d, RulerH + 3), true, false);
+                g.LineTo(new Point(x + 7.5 * d, RulerH + 8.5), true, false);
+                g.LineTo(new Point(x + 11 * d, RulerH + 14), true, false);
+                g.LineTo(new Point(x, RulerH + 14), true, false);
+            }
+            dc.DrawGeometry(_marker, null, flag);
+        }
         foreach (var t in st.GetTracks())
         {
-            long start = t.MarkerId == _dragMarkerId && _drag == Drag.Marker ? _dragMarkerPos : t.Start;
-            double x1 = XOf(start), x2 = XOf(t.End);
-            if (x2 < 0 || x1 > w) continue;
-            if (t.MarkerId is not null && x1 >= -12)
+            bool dragging = _drag == Drag.Marker && t.MarkerId == _dragMarkerId;
+            long start = dragging && !_dragMarkerEnd ? _dragMarkerPos : t.Start;
+            long end = dragging && _dragMarkerEnd ? _dragMarkerPos : t.End;
+            double x1 = XOf(start), x2 = XOf(end);
+            if (x2 < -12 || x1 > w + 12) continue;
+            double a = Math.Max(x1, -2), b = Math.Min(x2, w + 2);
+            if (b > a)
             {
-                double x = Snap(x1);
-                dc.DrawLine(_markerPen, new Point(x, RulerH + 2), new Point(x, h));
-                var flag = new StreamGeometry();
-                using (var g = flag.Open())
-                {
-                    g.BeginFigure(new Point(x, RulerH + 3), true, true);
-                    g.LineTo(new Point(x + 11, RulerH + 3), true, false);
-                    g.LineTo(new Point(x + 7.5, RulerH + 8.5), true, false);
-                    g.LineTo(new Point(x + 11, RulerH + 14), true, false);
-                    g.LineTo(new Point(x, RulerH + 14), true, false);
-                }
-                dc.DrawGeometry(_marker, null, flag);
+                dc.DrawRectangle(_regionFill, null, new Rect(a, RulerH + MarkerH, b - a, h - RulerH - MarkerH));
+                dc.DrawRectangle(_regionBand, null, new Rect(a, RulerH + 2, b - a, MarkerH - 4));
             }
-            double tx = Math.Max(x1, 0) + (t.MarkerId is not null && x1 >= -12 ? 16 : 8);
-            double avail = Math.Min(x2, w) - tx - 8;
+            if (x1 >= -12) Flag(Snap(x1), false);
+            if (x2 <= w + 12) Flag(Snap(x2), true);
+            double tx = Math.Max(x1, 0) + (x1 >= -12 ? 16 : 8);
+            double avail = Math.Min(x2, w) - tx - 16;
             if (avail > 24)
             {
-                var ft = Ft($"{t.Index}. {t.Name}", 12, _marker, true);
+                var ft = Ft($"{t.Index}. {t.Name}", 12, _text, true);
                 ft.MaxTextWidth = avail;
                 ft.MaxLineCount = 1;
                 ft.Trimming = TextTrimming.CharacterEllipsis;
@@ -514,23 +549,32 @@ public sealed class TimelineView : FrameworkElement
             bool hit = SearchHits.Contains(c.Id);
             var fill = inSel ? _cueSel : isCur ? _cueCur : _cueBg;
             var pen = hit ? (ActiveHit == c.Id ? _hitActivePen : _hitPen) : c.NeedsReview ? _reviewPen : inSel ? _cueSelPen : _cuePen;
-            if (bw < 26)
+            if (bw < 20)
             {
                 dc.DrawRectangle(hit ? _hit : c.NeedsReview ? _review : inSel ? _sel : _cuePen.Brush, null, new Rect(x1, boxTop, bw, boxH));
                 continue;
             }
             var rect = new Rect(Math.Round(x1) + 0.5, Math.Round(boxTop) + 0.5, Math.Round(bw), Math.Round(boxH));
             dc.DrawRoundedRectangle(fill, pen, rect, 6, 6);
-            double tx = Math.Max(rect.X, 0) + 7;
-            double avail = rect.Right - tx - (c.NeedsReview ? 22 : 6);
-            if (avail < 14) continue;
+            // В узкой реплике отступы меньше, чтобы тексту досталось больше места.
+            double pad = rect.Width < 80 ? 3 : 7;
+            double tx = Math.Max(rect.X, 0) + pad;
+            double avail = rect.Right - tx - (c.NeedsReview ? 20 : pad - 1);
+            if (avail < 12) continue;
             int wKey = (int)avail;
             if (!_textCache.TryGetValue((c.Id, wKey), out var ft))
             {
+                // Шрифт не меняется: слова переносятся вниз, по столбику реплики (длинное слово — по частям, без многоточия).
+                double maxH = Math.Max(_subFont * 1.3, boxH - 6);
                 ft = Ft(c.Text, _subFont, _text);
                 ft.MaxTextWidth = avail;
-                ft.MaxTextHeight = Math.Max(_subFont * 1.3, boxH - 6);
-                ft.Trimming = TextTrimming.CharacterEllipsis;
+                ft.Trimming = TextTrimming.None;
+                if (ft.Height > maxH)
+                {
+                    // не помещается по высоте — показываем сколько влезает; поле текста можно растянуть за границу над ним
+                    ft.MaxTextHeight = maxH;
+                    ft.Trimming = TextTrimming.CharacterEllipsis;
+                }
                 if (_textCache.Count > 4000) _textCache.Clear();
                 _textCache[(c.Id, wKey)] = ft;
             }
@@ -601,9 +645,19 @@ public sealed class TimelineView : FrameworkElement
                 cue = st.CuesOverlapping(Math.Max(0, f - tol), f + tol).FirstOrDefault();
             }
         }
+        int edge = 0;
         if (zone == TimelineZone.Markers)
-            marker = st.Markers.Where(m => p.X >= XOf(m.Pos) - 5 && p.X <= XOf(m.Pos) + 13).OrderBy(m => Math.Abs(XOf(m.Pos) - p.X)).FirstOrDefault();
-        return new TimelineHit(zone, f, cue, marker);
+        {
+            double best = 7;
+            foreach (var m in st.Markers)
+            {
+                double d1 = Math.Abs(XOf(m.Pos) - p.X), d2 = Math.Abs(XOf(m.End) - p.X);
+                if (d1 < best) { best = d1; marker = m; edge = 1; }
+                if (d2 < best) { best = d2; marker = m; edge = 2; }
+            }
+            if (marker is null) marker = st.Markers.Where(m => m.Pos <= f && f < m.End).OrderBy(m => m.End - m.Pos).FirstOrDefault();
+        }
+        return new TimelineHit(zone, f, cue, marker, edge);
     }
 
     private bool NearEdge(double x, long frame) => Math.Abs(XOf(frame) - x) <= 5;
@@ -618,21 +672,25 @@ public sealed class TimelineView : FrameworkElement
         _moved = false;
         e.Handled = true;
 
+        if (Math.Abs(p.Y - SubTop) <= 5)
+        {
+            if (e.ClickCount == 2) { UserSubHeight = -1; SubHeightChanged?.Invoke(); return; }
+            _drag = Drag.Splitter;
+            CaptureMouse();
+            return;
+        }
+
         if (hit.Zone == TimelineZone.Markers)
         {
             if (hit.Marker is not null)
             {
                 if (e.ClickCount == 2) { TrackRenameRequested?.Invoke(hit.Marker.Id); return; }
+                if (hit.MarkerEdge == 0) { RegionClicked?.Invoke(hit.Marker); return; }
                 _drag = Drag.Marker;
                 _dragMarkerId = hit.Marker.Id;
-                _dragMarkerPos = hit.Marker.Pos;
+                _dragMarkerEnd = hit.MarkerEdge == 2;
+                _dragMarkerPos = _dragMarkerEnd ? hit.Marker.End : hit.Marker.Pos;
                 CaptureMouse();
-                return;
-            }
-            if (e.ClickCount == 2)
-            {
-                var track = State.GetTracks().LastOrDefault(t => t.Start <= hit.Frame);
-                TrackRenameRequested?.Invoke(track?.MarkerId);
                 return;
             }
         }
@@ -682,13 +740,20 @@ public sealed class TimelineView : FrameworkElement
         if (State is null) return;
         var p = e.GetPosition(this);
         _lastX = p.X;
+        if (_drag == Drag.Splitter)
+        {
+            UserSubHeight = Math.Max(20, ActualHeight - p.Y);
+            return;
+        }
         if (_drag == Drag.None)
         {
+            if (Math.Abs(p.Y - SubTop) <= 5) { Cursor = Cursors.SizeNS; SetHover(-1); return; }
+            if (_tool != TimelineTool.Select) Cursor = _tool == TimelineTool.Scissors ? Cursors.Cross : Cursors.Hand;
             if (_tool == TimelineTool.Scissors) SetHover(p.Y >= RulerH + MarkerH ? p.X : -1);
             if (_tool == TimelineTool.Select)
             {
                 var hit = HitTestAt(p);
-                Cursor = hit.Zone == TimelineZone.Markers ? (hit.Marker is not null ? Cursors.SizeWE : Cursors.Arrow)
+                Cursor = hit.Zone == TimelineZone.Markers ? (hit.Marker is null ? Cursors.Arrow : hit.MarkerEdge != 0 ? Cursors.SizeWE : Cursors.Hand)
                     : HasSelection && hit.Zone != TimelineZone.Ruler && (NearEdge(p.X, _selStart) || NearEdge(p.X, _selEnd)) ? Cursors.SizeWE
                     : hit.Zone == TimelineZone.Subs && hit.Cue is not null ? Cursors.Hand : Cursors.IBeam;
             }
@@ -709,7 +774,7 @@ public sealed class TimelineView : FrameworkElement
                 SetSelection(_anchor, f);
                 break;
             case Drag.Marker when _moved:
-                _dragMarkerPos = Math.Clamp(f, 1, Math.Max(1, Length - 1));
+                _dragMarkerPos = Math.Clamp(f, 0, Length);
                 InvalidateVisual();
                 break;
             case Drag.ZoomRect:
@@ -720,7 +785,7 @@ public sealed class TimelineView : FrameworkElement
 
     private void AutoScrollTick()
     {
-        if (_drag is Drag.None or Drag.ZoomRect) { _autoScroll.Stop(); return; }
+        if (_drag is Drag.None or Drag.ZoomRect or Drag.Splitter) { _autoScroll.Stop(); return; }
         if (_lastX < 0) { ScrollBy(Math.Max(-60, _lastX * 0.5)); DragTo(_lastX); }
         else if (_lastX > ActualWidth) { ScrollBy(Math.Min(60, (_lastX - ActualWidth) * 0.5)); DragTo(_lastX); }
     }
@@ -735,6 +800,11 @@ public sealed class TimelineView : FrameworkElement
         var p = e.GetPosition(this);
         switch (drag)
         {
+            case Drag.Splitter:
+                _subUser = SubHeight;
+                InvalidateVisual();
+                SubHeightChanged?.Invoke();
+                break;
             case Drag.Select when !_moved:
                 SetCursor(_anchor, true, false);
                 UserSeek?.Invoke(_anchor);
@@ -743,7 +813,7 @@ public sealed class TimelineView : FrameworkElement
                 if (!HasSelection) SetCursor(_anchor, true, false);
                 break;
             case Drag.Marker:
-                if (_moved) MarkerMoved?.Invoke(_dragMarkerId, _dragMarkerPos);
+                if (_moved) MarkerMoved?.Invoke(_dragMarkerId, _dragMarkerEnd, _dragMarkerPos);
                 InvalidateVisual();
                 break;
             case Drag.ZoomRect:

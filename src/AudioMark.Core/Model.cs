@@ -11,8 +11,11 @@ public readonly record struct Segment(long SrcStart, long Length)
 /// <summary>Реплика субтитров. Время — в кадрах монтажной шкалы.</summary>
 public sealed record Cue(int Id, long Start, long End, string Text, bool NeedsReview = false);
 
-/// <summary>Ручная граница трека: с этой позиции начинается трек с данным названием.</summary>
-public sealed record Marker(int Id, long Pos, string Name);
+/// <summary>
+/// Отрезок, размеченный вручную двумя метками: от Pos (начало) до End (конец), с названием.
+/// End == 0 встречается только в проектах старых версий (там метка была границей трека).
+/// </summary>
+public sealed record Marker(int Id, long Pos, string Name, long End = 0);
 
 /// <summary>Диапазон на шкале ОРИГИНАЛЬНОЙ лекции (в кадрах исходника).</summary>
 public readonly record struct SourceRange(long Start, long End)
@@ -122,22 +125,17 @@ public sealed class EditState
             if (Cues[i].End > a) yield return Cues[i];
     }
 
+    /// <summary>Отрезки, размеченные пользователем. Остальная часть лекции отрезком не считается.</summary>
     public List<Track> GetTracks()
     {
         var result = new List<Track>();
-        long start = 0;
-        string name = FirstTrackName;
-        int? id = null;
         int idx = 1;
-        foreach (var m in Markers)
+        foreach (var m in Markers.OrderBy(m => m.Pos).ThenBy(m => m.End))
         {
-            if (m.Pos <= 0 || m.Pos >= Length) continue;
-            result.Add(new Track(idx++, name, start, m.Pos, id));
-            start = m.Pos;
-            name = m.Name;
-            id = m.Id;
+            long end = Math.Min(m.End, Length);
+            if (end <= m.Pos) continue;
+            result.Add(new Track(idx++, m.Name, m.Pos, end, m.Id));
         }
-        result.Add(new Track(idx, name, start, Length, id));
         return result;
     }
 }
