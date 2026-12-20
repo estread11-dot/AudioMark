@@ -1,6 +1,6 @@
 ﻿; Установщик AudioMark (Inno Setup 6). Сборка: build.ps1
 #ifndef AppVersion
-  #define AppVersion "1.3.0"
+  #define AppVersion "1.4.0"
 #endif
 
 [Setup]

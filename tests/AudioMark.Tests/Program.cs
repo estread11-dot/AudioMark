@@ -42,6 +42,22 @@ if (args.Contains("--lms"))
     foreach (var m in all) Console.WriteLine("  " + m);
     return 0;
 }
+int wlArg = Array.IndexOf(args, "--wordlib");
+if (wlArg >= 0)
+{
+    // Сквозная проверка времени слов: запись + расшифровка с пословным временем → экспорт отрезка → папка для плеера.
+    string wavW = args[wlArg + 1], subW = args[wlArg + 2], outW = args[wlArg + 3];
+    AudioCache.Root = Path.Combine(Path.GetDirectoryName(wavW)!, "cache");
+    using var dW = await Document.ImportAsync(wavW, subW, SubtitleKind.Manual, null, default);
+    Console.WriteLine($"реплик: {dW.State.Cues.Length}, со временем слов: {dW.State.Cues.Count(c => c.Words is not null)}");
+    if (Directory.Exists(outW)) Directory.Delete(outW, true);
+    int rW = dW.SampleRate;
+    var planW2 = FragmentSaver.Plan(dW.State, rW, 9L * rW, 45L * rW, "Вопрос про холодный душ", "Встреча с подписчиками", outW, outW, new EncodeSettings(), new TextOptions { Txt = true, Vtt = true }, SubtitleKind.Manual, sourceUrl: "https://www.youtube.com/watch?v=aqz-KE-bpKQ");
+    await FragmentSaver.SaveAsync(planW2, dW.State, dW.Pcm, new EncodeSettings(), null, null, default);
+    var libW = TrackLibrary.Scan([outW]);
+    Console.WriteLine($"в библиотеке: {libW.Count}; точное время слов: {libW[0].HasWordTimings}; первые слова: {string.Join(" ", libW[0].Cues.SelectMany(c => c.WordsOrEstimate()).Take(6).Select(w => $"{w.Text}@{w.Time:0.00}"))}");
+    return 0;
+}
 int asrArg = Array.IndexOf(args, "--asr");
 if (asrArg >= 0)
 {
@@ -331,22 +347,36 @@ Section("7б. Субтитры, импортированные ПОСЛЕ мон
 }
 
 // ---------- 7в ----------
-Section("7в. ZIP-пакет: звук, текст, субтитры и описание в одном файле");
+Section("7в. Защищённый файл отрезка .amtrack: звук, текст и ссылка в одном зашифрованном файле");
 {
     var before = doc.State;
     var zopt = new TextOptions { Txt = true, Zip = true };
     var plan = FragmentSaver.Plan(doc.State, R, 2000L * R, 2030L * R, "Пакет", doc.Title, audioDir, textDir, enc, zopt, doc.SubtitleKind);
     await FragmentSaver.SaveAsync(plan, doc.State, doc.Pcm, enc, null, null, default);
-    using (var zip = System.IO.Compression.ZipFile.OpenRead(plan.ZipPath!))
+    Check(plan.ZipPath!.EndsWith("Пакет [00-43-50–00-44-20].amtrack") && File.Exists(plan.ZipPath) && !File.Exists(plan.AudioPath) && plan.TextFiles.Count == 0 &&
+          Directory.GetFiles(audioDir, "Пакет [*").Length == 1 && Directory.GetFiles(textDir, "Пакет [*").Length == 0 && ReferenceEquals(before, doc.State),
+        "Сохранён один файл .amtrack; отдельных звука и текста рядом нет; лекция не изменена", string.Join(", ", Directory.GetFiles(audioDir, "Пакет*").Select(Path.GetFileName)));
+    var rawFile = File.ReadAllBytes(plan.ZipPath);
+    string rawText = System.Text.Encoding.UTF8.GetString(rawFile);
+    bool opensAsZip = true;
+    try { using var z = System.IO.Compression.ZipFile.OpenRead(plan.ZipPath); } catch (InvalidDataException) { opensAsZip = false; }
+    Check(!opensAsZip && !rawText.Contains("Реплика") && !rawText.Contains("ftyp") && !rawText.Contains("\"title\""), "Файл не открывается как архив; текста и заголовка звука в открытом виде в нём нет");
+    using (var js = System.Text.Json.JsonDocument.Parse(TrackPackage.ReadMeta(plan.ZipPath)))
     {
-        var names = zip.Entries.Select(e => e.Name).ToList();
-        Check(names.Count == 4 && names.Any(n => n.EndsWith(".m4a")) && names.Any(n => n.EndsWith(".txt")) && names.Any(n => n.EndsWith(".vtt")) && names.Contains("track.json"), "В пакете звук, TXT, VTT и track.json", string.Join(", ", names));
-        using var js = System.Text.Json.JsonDocument.Parse(new StreamReader(zip.GetEntry("track.json")!.Open()).ReadToEnd());
         var root0 = js.RootElement;
         Check(root0.GetProperty("title").GetString() == "Пакет" && root0.GetProperty("durationSec").GetDouble() == 30 && root0.GetProperty("cues").GetArrayLength() >= 5 &&
-              root0.GetProperty("sourceRanges").GetArrayLength() == 1 && root0.GetProperty("cues")[0].GetProperty("text").GetString()!.StartsWith("Реплика"), "track.json: название, длительность, исходный диапазон и реплики с таймкодами");
+              root0.GetProperty("sourceRanges").GetArrayLength() == 1 && root0.GetProperty("cues")[0].GetProperty("text").GetString()!.StartsWith("Реплика"), "Программа читает описание: название, длительность, исходный диапазон и реплики с таймкодами");
     }
-    Check(plan.AllPaths.All(File.Exists) && ReferenceEquals(before, doc.State), "Пакет создан рядом с обычной парой файлов; лекция не изменена");
+    string pkAudio = Path.Combine(outDir, "из пакета.m4a");
+    TrackPackage.ExtractAudio(plan.ZipPath, pkAudio);
+    Check(Math.Abs((await MediaInfo.ProbeAsync(pkAudio)).Duration - 30) < 0.1, "Звук из файла расшифровывается и воспроизводим");
+    var broken = (byte[])rawFile.Clone();
+    broken[^100] ^= 0x55;
+    string brokenPath = Path.Combine(outDir, "испорченный.amtrack");
+    File.WriteAllBytes(brokenPath, broken);
+    bool rejected = false;
+    try { TrackPackage.ExtractAudio(brokenPath, pkAudio + ".x"); } catch (InvalidDataException) { rejected = true; }
+    Check(rejected && TrackLibrary.TryReadPackage(Path.Combine(textDir, "нет.amtrack")) is null, "Изменённый файл отвергается, а не воспроизводится с мусором");
     var pk = doc.Peaks;
     Check(pk.Rms[0].Length == pk.Min[0].Length && pk.Rms[0].Max() > 1000 && Enumerable.Range(0, pk.Rms[0].Length).All(i => pk.Rms[0][i] <= Math.Max(Math.Abs((int)pk.Min[0][i]), Math.Abs((int)pk.Max[0][i])) + 1) && pk.GlobalPeak > 5000, "В кеше волны есть слой средней громкости (не превышает пик)");
 }
@@ -397,6 +427,99 @@ Section("7е. Автообновление: разбор ответа GitHub и 
     Check(!await Updater.VerifyAsync(f, u!, default), "Файл того же размера с другой суммой отвергается");
     File.WriteAllText(f, "hello!", new UTF8Encoding(false));
     Check(!await Updater.VerifyAsync(f, u!, default), "Файл другого размера отвергается");
+}
+
+// ---------- 7ж ----------
+Section("7ж. Ссылка на YouTube с временем начала фрагмента в оригинале");
+{
+    Check(YoutubeLink.VideoId("https://youtu.be/1TaQ-m23m0U?t=505") == "1TaQ-m23m0U" && YoutubeLink.VideoId("https://www.youtube.com/watch?v=1TaQ-m23m0U&list=PL1") == "1TaQ-m23m0U" &&
+          YoutubeLink.VideoId("https://www.youtube.com/live/1TaQ-m23m0U?si=abc") == "1TaQ-m23m0U" && YoutubeLink.VideoId("https://www.youtube.com/shorts/1TaQ-m23m0U") == "1TaQ-m23m0U",
+          "Идентификатор ролика извлекается из разных видов ссылок");
+    Check(YoutubeLink.VideoId("https://example.com/watch?v=1TaQ-m23m0U") is null && YoutubeLink.VideoId(null) is null && YoutubeLink.At("D:\\лекция.m4a", 10) is null, "Не ссылка YouTube — ссылки с временем нет");
+    Check(YoutubeLink.At("https://www.youtube.com/watch?v=1TaQ-m23m0U", 505.9) == "https://youtu.be/1TaQ-m23m0U?t=505" && YoutubeLink.At("https://youtu.be/1TaQ-m23m0U?t=99", 0.4) == "https://youtu.be/1TaQ-m23m0U", "Ссылка с временем: секунды округляются вниз, прежняя отметка заменяется");
+    // к этому моменту из лекции вырезано 630 с перед этим местом — ссылка должна вести на время ОРИГИНАЛА
+    string url = "https://www.youtube.com/watch?v=1TaQ-m23m0U";
+    var p1 = FragmentSaver.Plan(doc.State, R, (2831L - 630) * R, (2905L - 630) * R, "Вопросы", doc.Title, audioDir, textDir, enc, new TextOptions { Txt = true }, doc.SubtitleKind, sourceUrl: url);
+    var p1z = FragmentSaver.Plan(doc.State, R, (2831L - 630) * R, (2905L - 630) * R, "Вопросы", doc.Title, audioDir, textDir, enc, new TextOptions { Zip = true }, doc.SubtitleKind, sourceUrl: url);
+    Check(p1.TextFiles[0].Content.Contains("Ссылка на YouTube: https://youtu.be/1TaQ-m23m0U?t=2831"), "В TXT — ссылка на начало фрагмента по времени оригинала (47:11 = 2831 с), несмотря на вырезания");
+    Check(p1z.ZipEntries.First(z => z.Name == "track.json").Content.Contains("\"youtubeUrl\": \"https://youtu.be/1TaQ-m23m0U?t=2831\"") && p1.Tags.Comment!.Contains("youtu.be/1TaQ-m23m0U?t=2831"), "Ссылка есть в track.json и в теге-комментарии аудио");
+    long cut2 = 300L * R - 30L * R;
+    var p2 = FragmentSaver.Plan(doc.State, R, cut2 - 20L * R, cut2 + 40L * R, "Составной", doc.Title, audioDir, textDir, enc, new TextOptions(), doc.SubtitleKind, sourceUrl: url);
+    Check(p2.TextFiles[0].Content.Contains("?t=280") && p2.TextFiles[0].Content.Contains("?t=900"), "У составного фрагмента своя ссылка для каждого участка");
+    var p3 = FragmentSaver.Plan(doc.State, R, 0, 60L * R, "Локальный", doc.Title, audioDir, textDir, enc, new TextOptions(), doc.SubtitleKind);
+    Check(!p3.TextFiles[0].Content.Contains("YouTube"), "Для локальной записи без ссылки строка не добавляется");
+}
+
+// ---------- 7з ----------
+Section("7з. Библиотека плеера: экспортированные отрезки находятся в папках и пакетах");
+{
+    string lib = Path.Combine(outDir, "Плеер"), la = Path.Combine(lib, "Аудио"), lt = Path.Combine(lib, "Текст");
+    string url = "https://www.youtube.com/watch?v=1TaQ-m23m0U";
+    var st0 = original;
+    var plain = FragmentSaver.Plan(st0, R, 2831L * R, 2905L * R, "Вопросы слушателей", "Лекция о главном", la, lt, enc, new TextOptions { Txt = true, Vtt = true }, SubtitleKind.Manual, sourceUrl: url);
+    await FragmentSaver.SaveAsync(plain, st0, doc.Pcm, enc, null, null, default);
+    var noSubs = FragmentSaver.Plan(st0, R, 100L * R, 130L * R, "Без таймкодов", "Лекция о главном", la, lt, enc, new TextOptions { Txt = true }, SubtitleKind.Manual, sourceUrl: url);
+    await FragmentSaver.SaveAsync(noSubs, st0, doc.Pcm, enc, null, null, default);
+    var pack = FragmentSaver.Plan(st0, R, 600L * R, 640L * R, "Пакетный отрезок", "Лекция о главном", Path.Combine(lib, "Пакеты"), Path.Combine(lib, "Пакеты"), enc, new TextOptions { Txt = true, Zip = true }, SubtitleKind.Manual, sourceUrl: url);
+    await FragmentSaver.SaveAsync(pack, st0, doc.Pcm, enc, null, null, default);
+    File.WriteAllText(Path.Combine(la, "посторонняя музыка.mp3"), "не отрезок");
+
+    var tracks = TrackLibrary.Scan([la, lt, Path.Combine(lib, "Пакеты"), Path.Combine(lib, "нет такой папки")]);
+    Check(tracks.Count == 3, "Найдены три отрезка; пакет не задвоен своими же файлами, посторонний звук без текста пропущен", string.Join(" | ", tracks.Select(t => t.Title)));
+    var a = tracks.First(t => t.Title == "Вопросы слушателей");
+    Check(a.Lecture == "Лекция о главном" && a.Range == "00:47:11–00:48:25" && a.DurationSec == 74 && a.SourceStartSec == 2831 && a.YoutubeUrl == "https://youtu.be/1TaQ-m23m0U?t=2831",
+        "Из TXT прочитаны лекция, диапазон, длительность и ссылка; звук и текст лежат в разных папках", $"{a.Range} {a.DurationSec} {a.YoutubeUrl}");
+    Check(a.HasTimings && a.Cues.Count > 10 && a.Cues[0].Start < 5 && a.Cues[^1].End <= 74.01 && a.Cues[1].Text.StartsWith("Реплика 568:"), "Рядом лежит VTT — у фраз есть время для подсветки");
+    Check(a.LinkAt(0) == "https://youtu.be/1TaQ-m23m0U?t=2831" && a.LinkAt(30.7) == "https://youtu.be/1TaQ-m23m0U?t=2861", "Ссылка на текущий момент: начало отрезка плюс позиция плеера");
+    var b = tracks.First(t => t.Title == "Без таймкодов");
+    Check(!b.HasTimings && b.Lines.Count >= 6 && b.Lines[0].StartsWith("Реплика 21:") && !b.FullText.Contains("Текст:"), "Без VTT текст показывается целиком, просто без подсветки");
+    var c = tracks.First(t => t.Title == "Пакетный отрезок");
+    string cache = Path.Combine(lib, "кеш");
+    string extracted = TrackLibrary.ResolveAudio(c, cache);
+    Check(c.ZipEntry is not null && c.HasTimings && c.SourceStartSec == 600 && c.YoutubeUrl!.EndsWith("?t=600") && File.Exists(extracted) && Math.Abs((await MediaInfo.ProbeAsync(extracted)).Duration - 40) < 0.1 && TrackLibrary.ResolveAudio(c, cache) == extracted,
+        "Файл .amtrack в библиотеке: текст с таймкодами, ссылка, звук извлекается один раз и воспроизводим");
+    Check(TrackLibrary.Matches(a, "вопросы") && TrackLibrary.Matches(a, "реплика 570") && TrackLibrary.Matches(a, "ГЛАВНОМ слушателей") && !TrackLibrary.Matches(a, "реплика 21:") && TrackLibrary.Matches(a, ""), "Поиск по названию, лекции и тексту");
+}
+
+// ---------- 7и ----------
+Section("7и. Время каждого слова: от субтитров и расшифровки до монтажа и плеера");
+{
+    var yt = SubtitleParser.Parse("WEBVTT\n\n00:00:10.000 --> 00:00:13.000 align:start position:0%\n \nи<00:00:10.400><c> делайте</c><00:00:11.000><c> сами</c><00:00:12.100><c> секундочку</c>\n\n00:00:13.000 --> 00:00:13.010 align:start position:0%\nи делайте сами секундочку\n \n\n");
+    Check(yt.Count == 1 && yt[0].Words is { Count: 4 } w0 && w0[0] == new RawWord(10, "и") && w0[1] == new RawWord(10.4, "делайте") && w0[3] == new RawWord(12.1, "секундочку"), "Автосубтитры YouTube: у каждого слова своё время");
+    var spoken = new List<SpokenWord> { new(1000, 1300, "Уважаемый"), new(1350, 1900, "спонсор,"), new(2000, 2200, "я"), new(2250, 2900, "понимаю."), new(4000, 4500, "Секундочку.") };
+    var built = Transcriber.BuildCues(spoken, minWordsBeforeSentenceBreak: 1);
+    var round = SubtitleParser.Parse(SubtitleWriter.VttRaw(built));
+    Check(round.Count == built.Count && round.Count == 2 && round[0].Text == "Уважаемый спонсор, я понимаю." && round[0].Words!.Select(x => x.Time).SequenceEqual([1.0, 1.35, 2.0, 2.25]) && round[1].Words!.Single() == new RawWord(4.0, "Секундочку."),
+        "Расшифровка → VTT → чтение: слова и их время сохраняются, реплика из одного слова не теряется", string.Join(" | ", round.Select(r => r.Text)));
+
+    // реплика 10,0–14,0 с: «раз два три четыре» по секунде на слово
+    var cw = new Cue(1, 10L * R, 14L * R, "раз два три четыре", false, [new CueWord(0, "раз"), new CueWord(R, "два"), new CueWord(2L * R, "три"), new CueWord(3L * R, "четыре")]);
+    var sw0 = new EditState([new Segment(0, 60L * R)], [cw], [], "Трек 1", 2);
+    var cutIn = EditEngine.Delete(sw0, 11L * R, 13L * R); // вырезаны «два» и «три»
+    Check(cutIn.Cues.Length == 1 && cutIn.Cues[0] is { Text: "раз четыре", NeedsReview: false } k1 && k1.End == 12L * R && k1.Words!.Select(x => x.Offset).SequenceEqual([0L, R]),
+        "Вырезание внутри реплики: остались ровно звучащие слова, пометка «проверить» не нужна", cutIn.Cues.FirstOrDefault()?.Text);
+    var cutTail = EditEngine.Delete(sw0, 12L * R, 20L * R);
+    Check(cutTail.Cues.Single() is { Text: "раз два", NeedsReview: false }, "Обрезан конец реплики — текст укорочен по словам");
+    var sp = EditEngine.Split(sw0, 12L * R);
+    Check(sp.Cues.Length == 2 && sp.Cues[0].Text == "раз два" && sp.Cues[1].Text == "три четыре" && sp.Cues[1].Words![0].Offset == 0 && sp.Cues.All(c => !c.NeedsReview), "Ножницы делят реплику точно по словам");
+    var clipW = EditEngine.Extract(sw0, 11L * R, 13L * R);
+    Check(clipW.Cues.Single() is { Text: "два три", Start: 0 }, "Копирование участка берёт только его слова");
+    var moved = EditEngine.Delete(sw0, 0, 5L * R).Cues.Single();
+    Check(moved.Start == 5L * R && moved.Text == cw.Text && ReferenceEquals(moved.Words, cw.Words), "Простой сдвиг реплики не трогает время слов");
+    Check(EditEngine.UpdateCue(sw0, 1, cw.Start, cw.End, "раз два три пять", false).Cues[0].Words is null && EditEngine.UpdateCue(sw0, 1, cw.Start, cw.End, cw.Text, true).Cues[0].Words is not null,
+        "Ручная правка текста сбрасывает время слов (подсветка станет приблизительной), пометка — нет");
+    var noW = new EditState([new Segment(0, 60L * R)], [cw with { Words = null }], [], "Трек 1", 2);
+    Check(EditEngine.Delete(noW, 11L * R, 13L * R).Cues.Single() is { NeedsReview: true, Text: "раз два три четыре" }, "Без времени слов по-прежнему: текст целиком и пометка для проверки");
+
+    string wl = Path.Combine(outDir, "Слова");
+    var planW = FragmentSaver.Plan(sw0, R, 9L * R, 15L * R, "Счёт", "Проверка", wl, wl, enc, new TextOptions { Txt = true, Vtt = true, Zip = true }, SubtitleKind.Manual);
+    var planV = FragmentSaver.Plan(sw0, R, 9L * R, 15L * R, "Счёт", "Проверка", wl, wl, enc, new TextOptions { Txt = true, Vtt = true }, SubtitleKind.Manual);
+    Check(planV.TextFiles.First(f => f.Path.EndsWith(".vtt")).Content.Contains("<c>раз</c><00:00:02.000><c> два</c>") && planW.ZipEntries.First(z => z.Name == "track.json").Content.Contains("\"t\": 2"),
+        "При экспорте время слов попадает в VTT и в track.json (от начала файла)");
+    var tc = new TrackCue(10, 14, "раз два три четыре");
+    var est = tc.WordsOrEstimate();
+    Check(est.Count == 4 && est[0].Time == 10 && est.Zip(est.Skip(1), (x, y) => y.Time > x.Time).All(v => v) && est[^1].Time < 14 && new TrackCue(0, 1, "a", [new TrackWord(0.5, "a")]).WordsOrEstimate()[0].Time == 0.5,
+        "Плеер: без точного времени слова распределяются по длине фразы, с точным — берётся оно");
 }
 
 // ---------- 8 ----------

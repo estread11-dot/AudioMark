@@ -48,6 +48,7 @@ public partial class MainWindow
         string startTheme = App.Settings.Theme;
         try
         {
+            _player.Volume = 0; // служебная проверка идёт без звука (настройка громкости пользователя не меняется)
             Snap(this, Path.Combine(dir, "00-empty.png"));
             for (int i = 0; i < 600 && (_doc is null || _busy); i++) await Task.Delay(100);
             if (_doc is null) { Log("FAIL: документ не открылся"); return; }
@@ -149,6 +150,7 @@ public partial class MainWindow
             Log($"OK: поиск «номер 57»: {SearchCount.Text}, курсор {TimeNow.Text}");
             SearchBox.Text = "";
 
+            doc.SourceUrl = "https://www.youtube.com/watch?v=aqz-KE-bpKQ"; // тестовая ссылка для проверки отметки времени
             Timeline.SetSelection(2831L * R, 2905L * R);
             await SnapDialog(new ExportDialog(this, doc, ExportMode.CutFragment, 2831L * R, 2905L * R, "Вопросы слушателей", null, MakePreviewHost()), Path.Combine(dir, "08-cut-save-dialog.png"));
             await SnapDialog(new ExportDialog(this, doc, ExportMode.Export, 2831L * R, 2905L * R, "Фрагмент"), Path.Combine(dir, "09-export-dialog.png"));

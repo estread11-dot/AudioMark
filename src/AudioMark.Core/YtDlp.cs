@@ -41,6 +41,29 @@ public sealed class YtInfo
 
 public sealed record YtResult(string AudioPath, string? SubtitlePath, SubtitleKind Kind, string? Warning);
 
+/// <summary>Ссылка на ролик YouTube с отметкой времени: https://youtu.be/ИД?t=секунды.</summary>
+public static partial class YoutubeLink
+{
+    [GeneratedRegex(@"(?:youtu\.be/|[?&]v=|/shorts/|/live/|/embed/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")]
+    private static partial Regex IdRx();
+
+    /// <summary>Идентификатор ролика из любой формы ссылки YouTube; null — это не ссылка YouTube.</summary>
+    public static string? VideoId(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !(url.Contains("youtube.com", StringComparison.OrdinalIgnoreCase) || url.Contains("youtu.be", StringComparison.OrdinalIgnoreCase))) return null;
+        var m = IdRx().Match(url);
+        return m.Success ? m.Groups[1].Value : null;
+    }
+
+    /// <summary>Ссылка, открывающая ролик с указанной секунды оригинальной записи. Секунды округляются вниз, чтобы не срезать начало фразы.</summary>
+    public static string? At(string? url, double seconds)
+    {
+        if (VideoId(url) is not { } id) return null;
+        long t = (long)Math.Floor(Math.Max(0, seconds));
+        return t > 0 ? $"https://youtu.be/{id}?t={t}" : $"https://youtu.be/{id}";
+    }
+}
+
 /// <summary>Добровольный импорт по ссылке через yt-dlp (только для материалов, которые разрешено скачивать).</summary>
 public static partial class YtDlp
 {

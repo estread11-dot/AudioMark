@@ -153,6 +153,7 @@ public partial class MainWindow : Window
         Add("saveFragment", "Сохранить фрагмент…", () => SaveFragment(false), HasSel, "savefrag", "Сохранить выделенный звук и текст, не изменяя лекцию", null, (Key.F, CS));
         Add("cutSave", "Вырезать и сохранить…", () => SaveFragment(true), HasSel, "cutsave", "Сохранить аудио и текст, проверить запись и только затем вырезать участок", null, (Key.X, CS));
         Add("export", "Экспорт…", Export, HasDoc, "export", "Экспорт всей лекции, выделения или размеченных треков", null, (Key.E, CS));
+        Add("player", "Плеер отрезков", OpenPlayer, null, "play", "Открыть «AudioMark Плеер»: список экспортированных отрезков, текст и ссылка на YouTube", null, (Key.P, CS));
         Add("close", "Закрыть лекцию", () => { if (ConfirmDiscard()) SetDocument(null); }, HasDoc, null, null, null, (Key.W, C));
         Add("exit", "Выход", Close, null, null, null, null, (Key.F4, ModifierKeys.Alt));
 
@@ -178,6 +179,8 @@ public partial class MainWindow : Window
         Add("find", "Найти в тексте", () => { SearchBox.Focus(); SearchBox.SelectAll(); }, null, "zoom", null, null, (Key.F, C));
         Add("findNext", "Найти далее", () => FindStep(1), () => _hits.Count > 0, null, null, null, (Key.F3, N));
         Add("findPrev", "Найти ранее", () => FindStep(-1), () => _hits.Count > 0, null, null, null, (Key.F3, S));
+        Add("copyLink", "Скопировать ссылку YouTube на это место", () => CopyYoutubeLink(Timeline.HasSelection ? Timeline.SelStart : CurrentPos()), HasDoc, "link", "Ссылка на ролик YouTube с отметкой времени: начало выделения или позиция курсора", null, (Key.L, C));
+        Add("setSourceUrl", "Ссылка на ролик YouTube…", SetSourceUrl, HasDoc);
         Add("goto", "Перейти к времени…", GoToTime, HasDoc, null, null, null, (Key.G, C));
 
         // Инструменты
@@ -246,8 +249,8 @@ public partial class MainWindow : Window
     {
         (string, string[])[] menus =
         [
-            ("_Файл", ["open", "openUrl", "importSubs", "-", "save", "saveAs", "-", "saveFragment", "cutSave", "export", "-", "#recent", "-", "close", "exit"]),
-            ("_Правка", ["undo", "redo", "-", "cut", "copy", "paste", "delete", "split", "-", "markIn", "markOut", "selectAll", "selectNone", "selectCue", "goto", "-", "find", "findNext", "findPrev"]),
+            ("_Файл", ["open", "openUrl", "importSubs", "setSourceUrl", "-", "save", "saveAs", "-", "saveFragment", "cutSave", "export", "player", "-", "#recent", "-", "close", "exit"]),
+            ("_Правка", ["undo", "redo", "-", "cut", "copy", "paste", "delete", "split", "-", "markIn", "markOut", "selectAll", "selectNone", "selectCue", "goto", "copyLink", "-", "find", "findNext", "findPrev"]),
             ("_Субтитры", ["editText", "editCue", "addCue", "-", "nextReview", "prevReview", "-", "transcribe", "importSubs2", "fetchSubs", "offset", "-", "fontUp", "fontDown"]),
             ("_Отрезки", ["marker", "aiMark", "regionFromSel", "exportRegion", "-", "removeMarker", "renameTrack", "selectTrack", "-", "playTrackStart", "playTrackEnd", "prevTrack", "nextTrack", "-", "tracksPanel"]),
             ("_Вид", ["toolSelect", "toolScissors", "toolZoom", "-", "zoomIn", "zoomOut", "zoomSel", "zoomAll", "-", "waveAuto", "waveUp", "waveDown", "subsReset", "-", "tracksPanel", "-", "themeCoffee", "themeSpruce", "themeMidnight", "themeClaude", "themePaper"]),
@@ -302,7 +305,7 @@ public partial class MainWindow : Window
     private void BuildToolbar()
     {
         string[] ids = ["open", "openUrl", "save", "|", "undo", "redo", "|", "toolSelect", "toolScissors", "toolZoom", "|", "cut", "copy", "paste", "delete", "split", "|",
-            "marker", "tracksPanel", "editText", "|", "zoomIn", "zoomOut", "zoomSel", "zoomAll", "|", "saveFragment", "cutSave", "export", "|", "effects"];
+            "marker", "tracksPanel", "editText", "|", "zoomIn", "zoomOut", "zoomSel", "zoomAll", "|", "saveFragment", "cutSave", "export", "player", "|", "effects"];
         foreach (var id in ids)
         {
             if (id == "|") { ToolBarPanel.Children.Add(ToolSeparator()); continue; }
@@ -610,6 +613,7 @@ public partial class MainWindow : Window
             }
             btns.Children.Add(Small("play", "Прослушать начало отрезка", () => PlayRange(track.Start, Math.Min(track.End, track.Start + Sec(6)))));
             btns.Children.Add(Small("playsel", "Прослушать конец отрезка", () => PlayRange(Math.Max(track.Start, track.End - Sec(6)), track.End)));
+            btns.Children.Add(Small("link", "Скопировать ссылку YouTube на начало отрезка", () => CopyYoutubeLink(track.Start)));
             btns.Children.Add(Small("edit", "Переименовать отрезок", () => RenameTrack(track.MarkerId)));
             if (track.MarkerId is int mid)
                 btns.Children.Add(Small("close", "Удалить отрезок из списка (звук лекции не удаляется)", () => Apply(EditEngine.RemoveMarker(_doc.State, mid), "Удаление отрезка")));
@@ -735,6 +739,7 @@ public partial class MainWindow : Window
             if (track is not null)
             {
                 Item($"Открыть «{track.Name}» в отдельном окне…", () => ExportRegion(track), "export");
+                Item("Скопировать ссылку YouTube на начало отрезка", () => CopyYoutubeLink(track.Start), "link");
                 Item("Переименовать отрезок…", () => RenameTrack(track.MarkerId), "edit");
                 Item("Выделить отрезок", () => Timeline.SetSelection(track.Start, track.End));
                 Item("Прослушать начало отрезка", () => PlayRange(track.Start, Math.Min(track.End, track.Start + Sec(6))), "play");
@@ -760,6 +765,7 @@ public partial class MainWindow : Window
             if (region is not null)
             {
                 Item($"Открыть «{region.Name}» в отдельном окне…", () => ExportRegion(region), "export");
+                Item("Скопировать ссылку YouTube на начало отрезка", () => CopyYoutubeLink(region.Start), "link");
                 Item("Переименовать отрезок…", () => RenameTrack(region.MarkerId), "edit");
                 Item("Прослушать отрезок", () => PlayRange(region.Start, region.End), "play");
                 if (region.MarkerId is int rid)
@@ -785,6 +791,7 @@ public partial class MainWindow : Window
             else
             {
                 Item($"Воспроизвести отсюда ({at})", () => { Timeline.SetCursor(hit.Frame, true, false); StartPlay(hit.Frame); }, "play");
+                Item($"Скопировать ссылку YouTube на это место", () => CopyYoutubeLink(hit.Frame), "link");
                 Item("Разделить здесь", () => SplitAt(hit.Frame), "split");
                 Item(Timeline.MarkIn >= 0 ? "Поставить метку конца здесь" : "Поставить метку начала здесь", () => MarkSegmentAt(hit.Frame), "marker");
                 Item("Вставить здесь", () => PasteAt(hit.Frame), "paste", _clipboard is not null);

@@ -15,6 +15,8 @@ public sealed class ProjectData
     public long SourceFrames { get; set; }
     public SubtitleKind SubtitleKind { get; set; }
     public string? SubtitlePath { get; set; }
+    /// <summary>Ссылка на ролик, из которого взята запись (для ссылок с отметкой времени).</summary>
+    public string? SourceUrl { get; set; }
     public List<Segment> Segments { get; set; } = new();
     public List<Cue> Cues { get; set; } = new();
     public List<Marker> Markers { get; set; } = new();
@@ -58,6 +60,8 @@ public sealed class Document : IDisposable
     public string? ProjectPath { get; set; }
     public SubtitleKind SubtitleKind { get; set; }
     public string? SubtitlePath { get; set; }
+    /// <summary>Ссылка на ролик YouTube, из которого взята запись; null — запись локальная.</summary>
+    public string? SourceUrl { get; set; }
     public EffectSettings Effects { get; set; } = new();
     public bool Dirty { get; private set; }
 
@@ -125,7 +129,8 @@ public sealed class Document : IDisposable
             return new Document(audio, EditState.Create(audio.Pcm.Frames, cues), audio.Info.Title)
             {
                 SubtitleKind = kind,
-                SubtitlePath = subtitlePath
+                SubtitlePath = subtitlePath,
+                SourceUrl = YtDlp.SavedUrlFor(mediaPath)
             };
         }
         catch
@@ -172,6 +177,7 @@ public sealed class Document : IDisposable
             SourceFrames = Pcm.Frames,
             SubtitleKind = SubtitleKind,
             SubtitlePath = SubtitlePath,
+            SourceUrl = SourceUrl,
             Segments = State.Segments.ToList(),
             Cues = State.Cues.ToList(),
             Markers = State.Markers.ToList(),
@@ -217,6 +223,7 @@ public sealed class Document : IDisposable
             ProjectPath = path,
             SubtitleKind = data.SubtitleKind,
             SubtitlePath = data.SubtitlePath,
+            SourceUrl = data.SourceUrl ?? YtDlp.SavedUrlFor(source),
             Effects = data.Effects ?? new EffectSettings()
         };
         doc.History.Journal.AddRange(data.Journal);

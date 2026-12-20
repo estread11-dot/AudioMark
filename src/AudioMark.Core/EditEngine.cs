@@ -48,12 +48,9 @@ public static class EditEngine
         foreach (var c in s.CuesOverlapping(a, b))
         {
             bool partial = c.Start < a || c.End > b;
-            cues.Add(c with
-            {
-                Start = Math.Max(c.Start, a) - a,
-                End = Math.Min(c.End, b) - a,
-                NeedsReview = c.NeedsReview || partial
-            });
+            long ns = Math.Max(c.Start, a) - a, ne = Math.Min(c.End, b) - a;
+            if (!partial) cues.Add(c with { Start = ns, End = ne });
+            else if (c.Remap(ns, ne, abs => abs >= a && abs < b ? abs - a : null) is { } part) cues.Add(part);
         }
         return new Clip(SliceSegments(s, a, b), cues.ToImmutable(), Math.Max(0, b - a));
     }
@@ -78,10 +75,11 @@ public static class EditEngine
             else if (c.Start >= a && c.End <= b) { /* реплика целиком на вырезанном участке */ }
             else
             {
-                // Граница проходит внутри реплики: слова не угадываем, помечаем для ручной проверки.
+                // Граница проходит внутри реплики. Если известно время слов — остаются ровно те, что звучат;
+                // иначе слова не угадываем и помечаем реплику для ручной проверки.
                 long ns = c.Start < a ? c.Start : a;
                 long ne = c.End > b ? c.End - len : a;
-                if (ne > ns) cues.Add(c with { Start = ns, End = ne, NeedsReview = true });
+                if (c.Remap(ns, ne, abs => abs < a ? abs : abs >= b ? abs - len : null) is { } part) cues.Add(part);
             }
         }
 
@@ -117,12 +115,12 @@ public static class EditEngine
             else
             {
                 // Вставка внутрь реплики: делим её на две части, обе требуют ручной проверки.
-                cues.Add(c with { End = pos, NeedsReview = true });
-                cues.Add(new Cue(next++, pos + len, c.End + len, c.Text, true));
+                if (c.Remap(c.Start, pos, abs => abs < pos ? abs : null) is { } first) cues.Add(first);
+                if (c.Remap(pos + len, c.End + len, abs => abs >= pos ? abs + len : null, next) is { } second) { cues.Add(second); next++; }
             }
         }
         foreach (var c in clip.Cues)
-            cues.Add(new Cue(next++, c.Start + pos, c.End + pos, c.Text, c.NeedsReview));
+            cues.Add(c with { Id = next++, Start = c.Start + pos, End = c.End + pos });
 
         var markers = s.Markers.Select(m => m with { Pos = m.Pos >= pos ? m.Pos + len : m.Pos, End = m.End > pos ? m.End + len : m.End }).ToImmutableArray();
         return s.With(segs.ToImmutable(), SortCues(cues), markers, nextId: next);
@@ -142,8 +140,8 @@ public static class EditEngine
         {
             if (c.Start < pos && c.End > pos)
             {
-                cues.Add(c with { End = pos, NeedsReview = true });
-                cues.Add(new Cue(next++, pos, c.End, c.Text, true));
+                if (c.Remap(c.Start, pos, abs => abs < pos ? abs : null) is { } first) cues.Add(first);
+                if (c.Remap(pos, c.End, abs => abs >= pos ? abs : null, next) is { } second) { cues.Add(second); next++; }
             }
             else cues.Add(c);
         }
@@ -229,14 +227,17 @@ public static class EditEngine
     {
         start = Math.Clamp(start, 0, s.Length);
         end = Math.Clamp(end, start + 1, Math.Max(start + 1, s.Length));
-        return s.With(cues: SortCues(s.Cues.Select(c => c.Id == id ? new Cue(id, start, end, text, needsReview) : c)));
+        // время слов сохраняется, только если ни текст, ни начало реплики не менялись
+        return s.With(cues: SortCues(s.Cues.Select(c => c.Id == id
+            ? new Cue(id, start, end, text, needsReview, c.Text == text && c.Start == start && c.End >= end ? c.Words : null)
+            : c)));
     }
 
     /// <summary>Правка текста нескольких реплик одной операцией; исправленные реплики считаются проверенными.</summary>
     public static EditState UpdateCueTexts(EditState s, IReadOnlyDictionary<int, string> texts)
     {
         if (texts.Count == 0) return s;
-        return s.With(cues: s.Cues.Select(c => texts.TryGetValue(c.Id, out var t) ? c with { Text = t, NeedsReview = false } : c).ToImmutableArray());
+        return s.With(cues: s.Cues.Select(c => texts.TryGetValue(c.Id, out var t) ? c with { Text = t, NeedsReview = false, Words = null } : c).ToImmutableArray());
     }
 
     public static EditState AddCue(EditState s, long start, long end, string text)
@@ -277,10 +278,25 @@ public static class EditEngine
             {
                 if (c.End <= seg.SrcStart || c.Start >= seg.SrcEnd) continue;
                 long a = Math.Max(c.Start, seg.SrcStart), b = Math.Min(c.End, seg.SrcEnd);
-                var mapped = c with { Start = off + (a - seg.SrcStart), End = off + (b - seg.SrcStart), NeedsReview = c.NeedsReview || a != c.Start || b != c.End };
+                long ms = off + (a - seg.SrcStart), me = off + (b - seg.SrcStart);
+                bool clipped = a != c.Start || b != c.End;
+                var mapped = !clipped ? c with { Start = ms, End = me }
+                    : c.Remap(ms, me, abs => abs >= a && abs < b ? off + (abs - seg.SrcStart) : null);
+                if (mapped is null) continue;
                 // реплика, разрезанная простым разделением без удаления, склеивается обратно
                 if (result.Count > 0 && result[^1].Id == c.Id && result[^1].End == mapped.Start && i > 0 && s.Segments[i - 1].SrcEnd == seg.SrcStart)
-                    result[^1] = result[^1] with { End = mapped.End, NeedsReview = c.NeedsReview || result[^1].Start - (off - s.Segments[i - 1].Length) + s.Segments[i - 1].SrcStart != c.Start || b != c.End };
+                {
+                    var prev = result[^1];
+                    bool whole = prev.Start - (off - s.Segments[i - 1].Length) + s.Segments[i - 1].SrcStart == c.Start && b == c.End;
+                    result[^1] = prev.Words is not null && mapped.Words is not null
+                        ? prev with
+                        {
+                            End = mapped.End,
+                            Text = prev.Text + " " + mapped.Text,
+                            Words = prev.Words.Concat(mapped.Words.Select(w => new CueWord(w.Offset + (mapped.Start - prev.Start), w.Text))).ToList()
+                        }
+                        : prev with { End = mapped.End, Text = c.Text, Words = null, NeedsReview = c.NeedsReview || !whole };
+                }
                 else result.Add(mapped);
             }
         }

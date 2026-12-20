@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- «AudioMark Плеер»: библиотека экспортированных отрезков с синхронным текстом и ссылкой на YouTube.
+       Оформление общее с AudioMark: темы, стили и вспомогательные классы подключены ссылками. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <AssemblyName>AudioMarkPlayer</AssemblyName>
+    <RootNamespace>AudioMark.App</RootNamespace>
+    <ApplicationIcon>..\..\assets\icon\AudioMark.ico</ApplicationIcon>
+    <ApplicationManifest>..\AudioMark.App\app.manifest</ApplicationManifest>
+    <Version>1.0.0</Version>
+    <Product>AudioMark Плеер</Product>
+    <SatelliteResourceLanguages>ru</SatelliteResourceLanguages>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\AudioMark.Core\AudioMark.Core.csproj" />
+    <Page Include="..\AudioMark.App\Themes\*.xaml" Link="Themes\%(Filename)%(Extension)" />
+    <Compile Include="..\AudioMark.App\Ui.cs" Link="Ui.cs" />
+    <Resource Include="..\..\assets\icon\AudioMark.ico" Link="AudioMark.ico" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="NAudio.WinMM" Version="2.2.1" />
+    <PackageReference Include="org.k2fsa.sherpa.onnx" Version="1.13.8" />
+    <PackageReference Include="org.k2fsa.sherpa.onnx.runtime.win-x64" Version="1.13.8" />
+    <PackageReference Include="System.Speech" Version="11.0.1" />
+  </ItemGroup>
+</Project>

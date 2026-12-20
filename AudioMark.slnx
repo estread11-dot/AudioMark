@@ -2,6 +2,8 @@
   <Folder Name="/src/">
     <Project Path="src/AudioMark.App/AudioMark.App.csproj" />
     <Project Path="src/AudioMark.Core/AudioMark.Core.csproj" />
+    <Project Path="src/AudioMark.Player/AudioMark.Player.csproj" />
+    <Project Path="src/AudioMark.Transcriber/AudioMark.Transcriber.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AudioMark.Tests/AudioMark.Tests.csproj" />

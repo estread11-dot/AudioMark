@@ -1,0 +1,147 @@
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Threading;
+
+namespace AudioMark.App;
+
+public partial class App : Application
+{
+    public static PlayerSettings Settings { get; private set; } = new();
+    public static event Action? ThemeChanged;
+
+    public static readonly (string Key, string Title)[] Themes =
+    [
+        ("Coffee", "Кофе и терракота"), ("Spruce", "Ель и янтарь"), ("Midnight", "Полночь и лаванда"),
+        ("Claude", "Крем и терракота (светлая)"), ("Paper", "Бумага и чернила (светлая)")
+    ];
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+        DispatcherUnhandledException += (_, a) =>
+        {
+            a.Handled = true;
+            Dialogs.Error(Current?.MainWindow, "Непредвиденная ошибка", a.Exception.Message);
+        };
+        Settings = PlayerSettings.Load();
+        // служебный запуск на тестовой библиотеке: папки заданы в командной строке, настройки пользователя не изменяются
+        int fa = Array.IndexOf(e.Args, "--folders");
+        if (fa >= 0 && fa + 1 < e.Args.Length)
+        {
+            Settings.Folders = e.Args[fa + 1].Split(';', StringSplitOptions.RemoveEmptyEntries).ToList();
+            Settings.Transient = true;
+        }
+        // служебная проверка режима голосового движка: --voice "имя голоса" (настройки пользователя не изменяются)
+        int va = Array.IndexOf(e.Args, "--voice");
+        if (va >= 0 && va + 1 < e.Args.Length) { Settings.TtsVoice = e.Args[va + 1]; Settings.Transient = true; }
+        ApplyTheme(Settings.Theme, false);
+        // служебная проверка синтеза без звука: --tts-test файл.wav [ключ голоса]
+        int tt = Array.IndexOf(e.Args, "--tts-test");
+        if (tt >= 0 && tt + 1 < e.Args.Length)
+        {
+            string outWav = e.Args[tt + 1];
+            try
+            {
+                var voice = NeuralVoiceInfo.Find(e.Args.Length > tt + 2 ? e.Args[tt + 2] : "piper:ruslan")!;
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var (first, rate) = NeuralSpeaker.Synthesize(voice, "Всем добрый вечер, друзья.", 1f);
+                double load = sw.Elapsed.TotalSeconds;
+                sw.Restart();
+                string text = "Итак, первый вопрос. Пишет Андрей: стоит ли начинать утро с холодного душа? Смотрите, Андрей, тут всё зависит от самочувствия. Если сердце здоровое, то контраст вполне полезен.";
+                var (samples, _) = NeuralSpeaker.Synthesize(voice, text, 1f);
+                double gen = sw.Elapsed.TotalSeconds;
+                using (var writer = new NAudio.Wave.WaveFileWriter(outWav, new NAudio.Wave.WaveFormat(rate, 16, 1)))
+                    writer.WriteSamples(samples, 0, samples.Length);
+                File.WriteAllText(outWav + ".txt", $"голос {voice.Title}: установлен {voice.Installed}; частота {rate} Гц; первая фраза (с загрузкой модели) {load:0.00} с; {samples.Length / (double)rate:0.0} с речи синтезировано за {gen:0.00} с (×{samples.Length / (double)rate / gen:0} быстрее реального времени)");
+            }
+            catch (Exception ex) { File.WriteAllText(outWav + ".txt", "FAIL: " + ex); }
+            Shutdown();
+            return;
+        }
+        var w = new PlayerWindow();
+        MainWindow = w;
+        w.Show();
+        int shot = Array.IndexOf(e.Args, "--shot");
+        if (shot >= 0 && shot + 1 < e.Args.Length) w.RunDevShot(e.Args[shot + 1]);
+    }
+
+    public static void ApplyTheme(string name, bool notify = true)
+    {
+        if (!Themes.Any(t => t.Key == name)) name = "Coffee";
+        Current.Resources.MergedDictionaries[0] = new ResourceDictionary { Source = new Uri($"Themes/{name}.xaml", UriKind.Relative) };
+        Settings.Theme = name;
+        if (notify) ThemeChanged?.Invoke();
+    }
+}
+
+/// <summary>Настройки плеера. Папки и тема по умолчанию берутся из настроек AudioMark.</summary>
+public sealed class PlayerSettings
+{
+    public string Theme { get; set; } = "Coffee";
+    public List<string> Folders { get; set; } = new();
+    public double Volume { get; set; } = 1.0;
+    public double Speed { get; set; } = 1.0;
+    public bool AutoNext { get; set; }
+    /// <summary>Имя голоса синтезатора; пусто — звучит запись (голос автора).</summary>
+    public string TtsVoice { get; set; } = "";
+    public double Width { get; set; } = 1280;
+    public double Height { get; set; } = 820;
+
+    /// <summary>Настройки заданы для одного запуска и на диск не записываются.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Transient { get; set; }
+
+    private static string Dir
+    {
+        get
+        {
+            var d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AudioMark");
+            Directory.CreateDirectory(d);
+            return d;
+        }
+    }
+
+    private static string FilePath => Path.Combine(Dir, "player.json");
+    public static string CacheDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AudioMark", "player-cache");
+
+    public static PlayerSettings Load()
+    {
+        PlayerSettings? s = null;
+        try
+        {
+            if (File.Exists(FilePath)) s = JsonSerializer.Deserialize<PlayerSettings>(File.ReadAllText(FilePath));
+        }
+        catch (Exception ex) when (ex is IOException or JsonException) { /* настройки по умолчанию */ }
+        bool first = s is null;
+        s ??= new PlayerSettings();
+        // при первом запуске — папки «Аудио» и «Текст» и тема из настроек AudioMark
+        try
+        {
+            var main = Path.Combine(Dir, "settings.json");
+            if (first && File.Exists(main))
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(main));
+                foreach (var key in new[] { "AudioDir", "TextDir" })
+                    if (doc.RootElement.TryGetProperty(key, out var v) && v.GetString() is { Length: > 0 } dir && !s.Folders.Contains(dir, StringComparer.OrdinalIgnoreCase))
+                        s.Folders.Add(dir);
+                if (doc.RootElement.TryGetProperty("Theme", out var t) && t.GetString() is { } theme) s.Theme = theme;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or JsonException) { /* не критично */ }
+        if (first && s.Folders.Count == 0)
+        {
+            var docs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "AudioMark");
+            s.Folders.Add(Path.Combine(docs, "Аудио"));
+            s.Folders.Add(Path.Combine(docs, "Текст"));
+        }
+        return s;
+    }
+
+    public void Save()
+    {
+        if (Transient) return;
+        try { File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true })); }
+        catch (IOException) { /* не критично */ }
+    }
+}

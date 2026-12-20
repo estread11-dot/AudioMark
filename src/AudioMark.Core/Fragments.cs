@@ -7,7 +7,7 @@ public sealed class TextOptions
     public bool Txt { get; set; } = true;
     public bool Srt { get; set; }
     public bool Vtt { get; set; }
-    /// <summary>Дополнительно упаковать звук, текст, субтитры и описание в один ZIP-файл.</summary>
+    /// <summary>Сохранить отрезок одним защищённым файлом AudioMark (.amtrack) вместо отдельных звука и текста.</summary>
     public bool Zip { get; set; }
     public TextOptions Clone() => (TextOptions)MemberwiseClone();
 }
@@ -52,7 +52,7 @@ public static class TextExport
     /// с таймкодами от начала файла (по ним плеер может подсвечивать текст во время звучания).
     /// </summary>
     public static string BuildTrackJson(string lectureTitle, string trackName, string audioFile, IReadOnlyList<SourceRange> ranges,
-        int sampleRate, long durationFrames, IEnumerable<Cue> cues, SubtitleKind kind)
+        int sampleRate, long durationFrames, IEnumerable<Cue> cues, SubtitleKind kind, string? sourceUrl = null)
     {
         double Sec(long f) => Math.Round((double)f / sampleRate, 3);
         var obj = new
@@ -64,8 +64,10 @@ public static class TextExport
             audio = audioFile,
             durationSec = Sec(durationFrames),
             subtitles = kind.ToString(),
-            sourceRanges = ranges.Select(r => new { startSec = Sec(r.Start), endSec = Sec(r.End), start = TimeFmt.Hms((double)r.Start / sampleRate), end = TimeFmt.Hms((double)r.End / sampleRate) }),
-            cues = cues.Select(c => new { startSec = Sec(c.Start), endSec = Sec(c.End), text = c.Text })
+            sourceUrl,
+            youtubeUrl = ranges.Count > 0 ? YoutubeLink.At(sourceUrl, (double)ranges[0].Start / sampleRate) : null,
+            sourceRanges = ranges.Select(r => new { startSec = Sec(r.Start), endSec = Sec(r.End), start = TimeFmt.Hms((double)r.Start / sampleRate), end = TimeFmt.Hms((double)r.End / sampleRate), youtubeUrl = YoutubeLink.At(sourceUrl, (double)r.Start / sampleRate) }),
+            cues = cues.Select(c => new { startSec = Sec(c.Start), endSec = Sec(c.End), text = c.Text, words = c.Words?.Select(w => new { t = Sec(c.Start + w.Offset), text = w.Text }) })
         };
         return System.Text.Json.JsonSerializer.Serialize(obj, new System.Text.Json.JsonSerializerOptions
         {
@@ -75,18 +77,24 @@ public static class TextExport
     }
 
     public static string BuildTxt(string lectureTitle, string fragmentName, IReadOnlyList<SourceRange> ranges, int sampleRate,
-        long durationFrames, IEnumerable<Cue> cues, SubtitleKind kind)
+        long durationFrames, IEnumerable<Cue> cues, SubtitleKind kind, string? sourceUrl = null)
     {
+        string? Link(SourceRange r) => YoutubeLink.At(sourceUrl, (double)r.Start / sampleRate);
         var sb = new StringBuilder();
         sb.Append("Исходная лекция: ").Append(lectureTitle).Append("\r\n");
         sb.Append("Фрагмент: ").Append(fragmentName).Append("\r\n");
         if (ranges.Count == 1)
+        {
             sb.Append("Исходный диапазон: ").Append(RangeText(ranges[0], sampleRate)).Append("\r\n");
+            // ссылка открывает ролик на YouTube с того места, где начинается фрагмент
+            if (Link(ranges[0]) is { } link) sb.Append("Ссылка на YouTube: ").Append(link).Append("\r\n");
+        }
         else
         {
             sb.Append($"Исходные диапазоны (фрагмент собран из {ranges.Count} несмежных участков лекции):\r\n");
             for (int i = 0; i < ranges.Count; i++)
-                sb.Append($"  {i + 1}. {RangeText(ranges[i], sampleRate)} (длительность {TimeFmt.Hms((double)ranges[i].Length / sampleRate)})\r\n");
+                sb.Append($"  {i + 1}. {RangeText(ranges[i], sampleRate)} (длительность {TimeFmt.Hms((double)ranges[i].Length / sampleRate)})")
+                  .Append(Link(ranges[i]) is { } l ? " — " + l : "").Append("\r\n");
         }
         sb.Append("Длительность: ").Append(TimeFmt.Hms((double)durationFrames / sampleRate)).Append("\r\n");
         if (kind is SubtitleKind.Auto) sb.Append("Субтитры: автоматические (возможны ошибки распознавания)\r\n");
@@ -113,10 +121,13 @@ public sealed class SavePlan
     public required long Start { get; init; }
     public required long End { get; init; }
     public required AudioTags Tags { get; init; }
-    /// <summary>Путь к ZIP-пакету (звук + текст + субтитры + track.json) или null.</summary>
+    /// <summary>Путь к защищённому файлу отрезка (.amtrack) или null. Если задан, отдельные звук и текст не остаются.</summary>
     public string? ZipPath { get; init; }
+    /// <summary>Описание отрезка (track.json), которое кладётся в защищённый файл.</summary>
     public List<(string Name, string Content)> ZipEntries { get; init; } = new();
-    public IEnumerable<string> AllPaths => TextFiles.Select(t => t.Path).Prepend(AudioPath).Concat(ZipPath is null ? [] : new[] { ZipPath });
+    /// <summary>Главный файл результата: защищённый файл отрезка или звуковой файл.</summary>
+    public string ResultPath => ZipPath ?? AudioPath;
+    public IEnumerable<string> AllPaths => ZipPath is not null ? [ZipPath] : TextFiles.Select(t => t.Path).Prepend(AudioPath);
     public List<string> ExistingFiles() => AllPaths.Where(File.Exists).ToList();
 }
 
@@ -125,7 +136,7 @@ public static class FragmentSaver
 {
     public static SavePlan Plan(EditState state, int sampleRate, long a, long b, string name, string lectureTitle,
         string audioDir, string textDir, EncodeSettings enc, TextOptions text, SubtitleKind kind,
-        int? trackNumber = null, int? trackTotal = null, string? filePrefix = null, bool includeRange = true)
+        int? trackNumber = null, int? trackTotal = null, string? filePrefix = null, bool includeRange = true, string? sourceUrl = null)
     {
         a = Math.Max(0, a);
         b = Math.Min(state.Length, b);
@@ -133,29 +144,30 @@ public static class FragmentSaver
         string baseName = (filePrefix ?? "") + (includeRange ? FileNaming.BaseName(name, ranges, sampleRate) : FileNaming.Sanitize(name));
         var clip = EditEngine.Extract(state, a, b);
         var files = new List<(string, string)>();
-        if (text.Txt)
+        if (text.Txt && !text.Zip)
             files.Add((Path.Combine(textDir, baseName + ".txt"),
-                TextExport.BuildTxt(lectureTitle, name, ranges, sampleRate, b - a, clip.Cues, kind)));
-        if (text.Srt) files.Add((Path.Combine(textDir, baseName + ".srt"), SubtitleWriter.Srt(clip.Cues, sampleRate)));
-        if (text.Vtt) files.Add((Path.Combine(textDir, baseName + ".vtt"), SubtitleWriter.Vtt(clip.Cues, sampleRate)));
+                TextExport.BuildTxt(lectureTitle, name, ranges, sampleRate, b - a, clip.Cues, kind, sourceUrl)));
+        if (text.Srt && !text.Zip) files.Add((Path.Combine(textDir, baseName + ".srt"), SubtitleWriter.Srt(clip.Cues, sampleRate)));
+        if (text.Vtt && !text.Zip) files.Add((Path.Combine(textDir, baseName + ".vtt"), SubtitleWriter.Vtt(clip.Cues, sampleRate)));
         var zipEntries = new List<(string, string)>();
         if (text.Zip)
         {
-            zipEntries.Add((baseName + ".txt", TextExport.BuildTxt(lectureTitle, name, ranges, sampleRate, b - a, clip.Cues, kind)));
-            zipEntries.Add((baseName + ".vtt", SubtitleWriter.Vtt(clip.Cues, sampleRate)));
-            zipEntries.Add(("track.json", TextExport.BuildTrackJson(lectureTitle, name, baseName + enc.Extension, ranges, sampleRate, b - a, clip.Cues, kind)));
+            zipEntries.Add(("track.json", TextExport.BuildTrackJson(lectureTitle, name, baseName + enc.Extension, ranges, sampleRate, b - a, clip.Cues, kind, sourceUrl)));
         }
         return new SavePlan
         {
-            ZipPath = text.Zip ? Path.Combine(audioDir, baseName + ".zip") : null,
+            ZipPath = text.Zip ? Path.Combine(audioDir, baseName + TrackPackage.Extension) : null,
             ZipEntries = zipEntries,
             DisplayName = name,
             BaseName = baseName,
-            AudioPath = Path.Combine(audioDir, baseName + enc.Extension),
+            // для защищённого файла звук кодируется во временный файл рядом и после упаковки удаляется
+            AudioPath = Path.Combine(audioDir, baseName + (text.Zip ? ".~amtrack" : "") + enc.Extension),
             TextFiles = files,
             Start = a,
             End = b,
-            Tags = new AudioTags(name, lectureTitle, TextExport.RangesComment(ranges, sampleRate), trackNumber, trackTotal)
+            Tags = new AudioTags(name, lectureTitle,
+                TextExport.RangesComment(ranges, sampleRate) + (ranges.Count > 0 && YoutubeLink.At(sourceUrl, (double)ranges[0].Start / sampleRate) is { } yl ? "; " + yl : ""),
+                trackNumber, trackTotal)
         };
     }
 
@@ -193,19 +205,10 @@ public static class FragmentSaver
                 var part = plan.ZipPath + ".part";
                 created.Add(part);
                 created.Add(plan.ZipPath);
-                await Task.Run(() =>
-                {
-                    using var fs = File.Create(part);
-                    using var zip = new System.IO.Compression.ZipArchive(fs, System.IO.Compression.ZipArchiveMode.Create);
-                    System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, plan.AudioPath, Path.GetFileName(plan.AudioPath), System.IO.Compression.CompressionLevel.NoCompression);
-                    foreach (var (name, content) in plan.ZipEntries)
-                    {
-                        using var es = zip.CreateEntry(name, System.IO.Compression.CompressionLevel.Optimal).Open();
-                        var bytes = new UTF8Encoding(true).GetPreamble().Concat(Encoding.UTF8.GetBytes(content)).ToArray();
-                        es.Write(name.EndsWith(".json") ? Encoding.UTF8.GetBytes(content) : bytes);
-                    }
-                }, ct).ConfigureAwait(false);
+                string json = plan.ZipEntries.First(z => z.Name == "track.json").Content;
+                await Task.Run(() => TrackPackage.Write(part, json, plan.AudioPath), ct).ConfigureAwait(false);
                 File.Move(part, plan.ZipPath, true);
+                Exporter.TryDelete(plan.AudioPath);
             }
             progress?.Report(1);
         }

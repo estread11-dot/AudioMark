@@ -10,7 +10,7 @@
     <RootNamespace>AudioMark.App</RootNamespace>
     <ApplicationIcon>..\..\assets\icon\AudioMark.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.3.0</Version>
+    <Version>1.4.0</Version>
     <Product>AudioMark</Product>
     <Description>Аудиоредактор для ручного монтажа лекций по звуковой волне и субтитрам</Description>
     <Copyright>AudioMark</Copyright>
@@ -29,6 +29,10 @@
   </ItemGroup>
   <!-- Модуль распознавания речи собирается в подпапку transcriber рядом с программой. -->
   <Target Name="BuildTranscriber" AfterTargets="Build">
-    <MSBuild Projects="..\AudioMark.Transcriber\AudioMark.Transcriber.csproj" Targets="Build" Properties="Configuration=$(Configuration);OutDir=$(OutDir)transcriber\" />
+    <MSBuild Projects="..\AudioMark.Transcriber\AudioMark.Transcriber.csproj" Targets="Build" Properties="Configuration=$(Configuration);OutDir=$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(OutDir)'))transcriber\" />
+  </Target>
+  <!-- «AudioMark Плеер» собирается в подпапку player рядом с программой. -->
+  <Target Name="BuildPlayer" AfterTargets="Build">
+    <MSBuild Projects="..\AudioMark.Player\AudioMark.Player.csproj" Targets="Build" Properties="Configuration=$(Configuration);OutDir=$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(OutDir)'))player\" />
   </Target>
 </Project>

@@ -7,7 +7,10 @@ namespace AudioMark.Core;
 public enum SubtitleKind { None, Author, Auto, AutoTranslated, Manual }
 
 /// <summary>Реплика с временем в секундах (до привязки к частоте дискретизации).</summary>
-public sealed record RawCue(double Start, double End, string Text);
+/// <param name="Words">Время каждого слова в секундах от начала записи, если оно есть в файле.</param>
+public sealed record RawCue(double Start, double End, string Text, IReadOnlyList<RawWord>? Words = null);
+
+public sealed record RawWord(double Time, string Text);
 
 public static partial class TimeFmt
 {
@@ -59,6 +62,38 @@ public static partial class SubtitleParser
 
     [GeneratedRegex(@"\{\\[^}]*\}")]
     private static partial Regex AssTagRx();
+
+    [GeneratedRegex(@"<(\d+):(\d{2}):(\d{2})\.(\d{3})>")]
+    private static partial Regex WordTimeRx();
+
+    /// <summary>
+    /// Время слов из строк с пословными метками (автосубтитры YouTube и расшифровки AudioMark):
+    /// «слово&lt;00:00:01.000&gt;&lt;c&gt; слово&lt;/c&gt;…». Слова до первой метки начинаются вместе с репликой.
+    /// </summary>
+    private static List<RawWord>? ExtractWords(IEnumerable<string> lines, double cueStart)
+    {
+        var words = new List<RawWord>();
+        bool tagged = false;
+        foreach (var line in lines)
+        {
+            if (!RollingTagRx().IsMatch(line)) continue;
+            tagged = true;
+            double t = cueStart;
+            int pos = 0;
+            void Add(string segment)
+            {
+                foreach (var w in CleanLine(segment).Split(' ', StringSplitOptions.RemoveEmptyEntries)) words.Add(new RawWord(t, w));
+            }
+            foreach (Match m in WordTimeRx().Matches(line))
+            {
+                Add(line[pos..m.Index]);
+                t = Math.Max(cueStart, int.Parse(m.Groups[1].Value) * 3600 + int.Parse(m.Groups[2].Value) * 60 + int.Parse(m.Groups[3].Value) + int.Parse(m.Groups[4].Value) / 1000.0);
+                pos = m.Index + m.Length;
+            }
+            Add(line[pos..]);
+        }
+        return tagged && words.Count > 0 ? words : null;
+    }
 
     public static List<RawCue> ParseFile(string path)
     {
@@ -124,7 +159,7 @@ public static partial class SubtitleParser
                 result[^1] = result[^1] with { End = e };
                 continue;
             }
-            result.Add(new RawCue(s, e, clean));
+            result.Add(new RawCue(s, e, clean, ExtractWords(use, s)));
         }
         result.Sort((x, y) => x.Start.CompareTo(y.Start));
         if (rolling)
@@ -164,7 +199,8 @@ public static partial class SubtitleParser
             if (s >= totalFrames) continue;
             e = Math.Min(e, totalFrames);
             if (e <= s) continue;
-            list.Add(new Cue(id++, s, e, r.Text));
+            var words = r.Words?.Select(w => new CueWord(Math.Clamp((long)Math.Round((w.Time - r.Start) * sampleRate), 0, e - s - 1), w.Text)).ToList();
+            list.Add(new Cue(id++, s, e, r.Text, false, words is { Count: > 0 } ? words : null));
         }
         return list;
     }
@@ -208,7 +244,34 @@ public static class SubtitleWriter
         {
             sb.Append(TimeFmt.HmsMs((double)c.Start / sampleRate)).Append(" --> ")
               .Append(TimeFmt.HmsMs((double)c.End / sampleRate)).Append("\r\n");
-            sb.Append(c.Text).Append("\r\n\r\n");
+            sb.Append(c.Words is { Count: > 0 } w ? TaggedLine(w.Select(x => ((double)(c.Start + x.Offset) / sampleRate, x.Text))) : c.Text).Append("\r\n\r\n");
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>Строка с пословными метками времени в том же виде, что у автосубтитров YouTube: её читают обычные плееры (метки игнорируются) и AudioMark.</summary>
+    public static string TaggedLine(IEnumerable<(double Time, string Text)> words)
+    {
+        var sb = new StringBuilder();
+        bool first = true;
+        foreach (var (time, text) in words)
+        {
+            string safe = text.Replace("<", "‹").Replace(">", "›");
+            if (first) sb.Append("<c>").Append(safe).Append("</c>");
+            else sb.Append('<').Append(TimeFmt.HmsMs(time)).Append("><c> ").Append(safe).Append("</c>");
+            first = false;
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>VTT из фраз с временем в секундах (расшифровка речи).</summary>
+    public static string VttRaw(IEnumerable<RawCue> cues)
+    {
+        var sb = new StringBuilder("WEBVTT\r\n\r\n");
+        foreach (var c in cues)
+        {
+            sb.Append(TimeFmt.HmsMs(c.Start)).Append(" --> ").Append(TimeFmt.HmsMs(c.End)).Append("\r\n");
+            sb.Append(c.Words is { Count: > 0 } w ? TaggedLine(w.Select(x => (x.Time, x.Text))) : c.Text).Append("\r\n\r\n");
         }
         return sb.ToString();
     }

@@ -152,7 +152,7 @@ public sealed class ExportDialog : ThemedWindow
     private readonly StackPanel _trackList = new();
     private readonly TextBlock _preview = Ui.Text("", 12.5, true);
     private readonly List<(CheckBox Box, Track Track)> _tracks = new();
-    private readonly CheckBox _zip = new() { Content = "Дополнительно: один ZIP-файл (звук + текст + субтитры + описание трека)" };
+    private readonly CheckBox _zip = new() { Content = "Один защищённый файл AudioMark (.amtrack): звук, текст и ссылка внутри" };
     private readonly FragmentPreview? _fragPreview;
     private readonly PreviewHost? _host;
 
@@ -215,6 +215,23 @@ public sealed class ExportDialog : ThemedWindow
             _name.Text = defaultName;
             _name.TextChanged += (_, _) => Refresh();
             body.Children.Add(Ui.Row("Название фрагмента", _name));
+            if (ranges.Count > 0 && YoutubeLink.At(doc.SourceUrl, doc.ToSec(ranges[0].Start)) is { } link)
+            {
+                // ссылка открывает ролик на YouTube с начала этого отрезка; она же попадёт в текстовый файл
+                var lg = new Grid();
+                lg.ColumnDefinitions.Add(new ColumnDefinition());
+                lg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var lb = new TextBox { Text = link, IsReadOnly = true };
+                lg.Children.Add(lb);
+                Button? copy = null;
+                copy = Ui.Button("Скопировать", () =>
+                {
+                    try { Clipboard.SetText(link); copy!.Content = "Скопировано"; }
+                    catch (System.Runtime.InteropServices.ExternalException) { copy!.Content = "Буфер занят"; }
+                });
+                lg.Children.Add(copy.At(0, 1));
+                body.Children.Add(Ui.Row("Ссылка на YouTube", lg));
+            }
         }
 
         body.Children.Add(Ui.Header("Папки"));
@@ -251,7 +268,7 @@ public sealed class ExportDialog : ThemedWindow
         body.Children.Add(tl);
         body.Children.Add(Ui.Text("SRT и VTT отсчитываются от начала каждого готового файла.", 12, true));
         _zip.IsChecked = s.Text.Zip;
-        _zip.ToolTip = "Пакет удобно передавать целиком; внутри — аудио, TXT, VTT и track.json с таймкодами реплик для программы-плеера";
+        _zip.ToolTip = "Вместо отдельных звукового и текстового файлов сохраняется один зашифрованный файл. Его открывает только «AudioMark Плеер»; архиватор и обычный плеер его не прочитают";
         _zip.Checked += (_, _) => Refresh();
         _zip.Unchecked += (_, _) => Refresh();
         body.Children.Add(_zip);
@@ -310,7 +327,7 @@ public sealed class ExportDialog : ThemedWindow
         var text = CurrentText();
         var plans = new List<SavePlan>();
         SavePlan Make(long a, long b, string name, int? no = null, int? total = null, string? prefix = null, bool range = true) =>
-            FragmentSaver.Plan(st, R, a, b, name, _doc.Title, ad, td, enc, text, _doc.SubtitleKind, no, total, prefix, range);
+            FragmentSaver.Plan(st, R, a, b, name, _doc.Title, ad, td, enc, text, _doc.SubtitleKind, no, total, prefix, range, _doc.SourceUrl);
 
         if (_mode != ExportMode.Export)
         {
@@ -337,9 +354,8 @@ public sealed class ExportDialog : ThemedWindow
         var plans = BuildPlans(false);
         if (plans.Count == 0) { _preview.Text = "Нечего сохранять: укажите название или отметьте треки."; return; }
         var p = plans[0];
-        var lines = new List<string> { p.AudioPath };
+        var lines = new List<string> { p.ResultPath };
         lines.AddRange(p.TextFiles.Select(t => t.Path));
-        if (p.ZipPath is not null) lines.Add(p.ZipPath);
         if (plans.Count > 1) lines.Add($"… и ещё файлов для {plans.Count - 1} тр.");
         _preview.Text = string.Join("\n", lines);
     }

@@ -19,6 +19,15 @@ if ($LASTEXITCODE -ne 0) { throw 'Публикация не удалась' }
 dotnet publish src\AudioMark.Transcriber -c Release -r win-x64 --self-contained true -p:DebugType=none -o "$pub\transcriber"
 if ($LASTEXITCODE -ne 0) { throw 'Публикация модуля распознавания не удалась' }
 
+# Плеер отрезков: кладётся и внутрь AudioMark (папка player), и в отдельный установщик
+$pubPlayer = Join-Path $root 'build\publish-player'
+if (Test-Path $pubPlayer) { Remove-Item $pubPlayer -Recurse -Force }
+dotnet publish src\AudioMark.Player -c Release -r win-x64 --self-contained true -p:DebugType=none -o $pubPlayer
+if ($LASTEXITCODE -ne 0) { throw 'Публикация плеера не удалась' }
+New-Item -ItemType Directory -Force "$pubPlayer\licenses" | Out-Null
+Copy-Item licenses\* "$pubPlayer\licenses"
+Copy-Item $pubPlayer "$pub\player" -Recurse
+
 # FFmpeg: берём установленную на машине сборки копию (gyan.dev, GPL v3)
 $ff = (Get-Command ffmpeg.exe).Source
 $ffDir = Split-Path $ff
@@ -35,4 +44,6 @@ $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFile
 if (-not $iscc) { throw 'Не найден Inno Setup 6 (ISCC.exe)' }
 & $iscc /Qp installer\AudioMark.iss
 if ($LASTEXITCODE -ne 0) { throw 'Сборка установщика не удалась' }
-Get-Item dist\Setup.exe | Select-Object FullName, @{n='МБ';e={[math]::Round($_.Length/1MB,1)}}
+& $iscc /Qp installer\AudioMarkPlayer.iss
+if ($LASTEXITCODE -ne 0) { throw 'Сборка установщика плеера не удалась' }
+Get-Item dist\Setup.exe, dist\AudioMarkPlayer-Setup.exe | Select-Object FullName, @{n='МБ';e={[math]::Round($_.Length/1MB,1)}}

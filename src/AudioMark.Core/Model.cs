@@ -9,7 +9,30 @@ public readonly record struct Segment(long SrcStart, long Length)
 }
 
 /// <summary>Реплика субтитров. Время — в кадрах монтажной шкалы.</summary>
-public sealed record Cue(int Id, long Start, long End, string Text, bool NeedsReview = false);
+/// <param name="Words">Время каждого слова (если известно): смещение от начала реплики в кадрах.</param>
+public sealed record Cue(int Id, long Start, long End, string Text, bool NeedsReview = false, IReadOnlyList<CueWord>? Words = null)
+{
+    /// <summary>
+    /// Часть реплики после монтажной правки. Если время слов известно, остаются ровно те слова, чьё время
+    /// попало в сохранённый звук (mapAbs возвращает их новую позицию, null — слово вырезано), и текст точен.
+    /// Если времени слов нет, слова не угадываются: текст остаётся целиком, реплика помечается для проверки.
+    /// Возвращает null, когда в сохранённой части не осталось ни одного слова.
+    /// </summary>
+    public Cue? Remap(long newStart, long newEnd, Func<long, long?> mapAbs, int? newId = null)
+    {
+        if (newEnd <= newStart) return null;
+        if (Words is null) return this with { Id = newId ?? Id, Start = newStart, End = newEnd, NeedsReview = true };
+        var kept = new List<CueWord>();
+        foreach (var w in Words)
+            if (mapAbs(Start + w.Offset) is long abs)
+                kept.Add(new CueWord(Math.Clamp(abs - newStart, 0, newEnd - newStart - 1), w.Text));
+        if (kept.Count == 0) return null;
+        return this with { Id = newId ?? Id, Start = newStart, End = newEnd, Text = string.Join(' ', kept.Select(w => w.Text)), Words = kept };
+    }
+}
+
+/// <summary>Слово реплики: смещение начала от начала реплики (в кадрах) и текст.</summary>
+public sealed record CueWord(long Offset, string Text);
 
 /// <summary>
 /// Отрезок, размеченный вручную двумя метками: от Pos (начало) до End (конец), с названием.

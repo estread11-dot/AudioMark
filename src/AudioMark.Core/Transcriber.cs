@@ -102,7 +102,7 @@ public static class Transcriber
         {
             if (current.Count == 0) return;
             double s = current[0].StartMs / 1000.0, e = Math.Max(current[^1].EndMs, current[0].StartMs + 200) / 1000.0;
-            cues.Add(new RawCue(s, e, string.Join(' ', current.Select(w => w.Text))));
+            cues.Add(new RawCue(s, e, string.Join(' ', current.Select(w => w.Text)), current.Select(w => new RawWord(w.StartMs / 1000.0, w.Text)).ToList()));
             current = new List<SpokenWord>();
             length = 0;
         }
@@ -172,12 +172,9 @@ public static class Transcriber
 
             var cues = BuildCues(ReadWords(json));
             if (cues.Count == 0) throw new InvalidOperationException("В записи не распознано ни одной фразы.");
-            var sb = new StringBuilder();
-            for (int i = 0; i < cues.Count; i++)
-                sb.Append(i + 1).Append("\r\n").Append(TimeFmt.HmsMs(cues[i].Start, ',')).Append(" --> ").Append(TimeFmt.HmsMs(cues[i].End, ','))
-                  .Append("\r\n").Append(cues[i].Text).Append("\r\n\r\n");
+            // VTT с временем каждого слова: по нему работают точная обрезка реплик и пословная подсветка в плеере
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outSrtPath))!);
-            await File.WriteAllTextAsync(outSrtPath, sb.ToString(), new UTF8Encoding(true), ct).ConfigureAwait(false);
+            await File.WriteAllTextAsync(outSrtPath, SubtitleWriter.VttRaw(cues), new UTF8Encoding(true), ct).ConfigureAwait(false);
             progress?.Report(new OpProgress(1, "Расшифровка готова"));
             return cues.Count;
         }

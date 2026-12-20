@@ -206,7 +206,7 @@ public partial class MainWindow
         if (dlg.Engine is not { } engine) return;
         StopPlayback();
         var info = doc.Audio.Info;
-        string name = Path.GetFileNameWithoutExtension(info.Path) + $".{engine.Key}.srt";
+        string name = Path.GetFileNameWithoutExtension(info.Path) + $".{engine.Key}.vtt";
         string outPath = Path.Combine(Path.GetDirectoryName(info.Path)!, name);
         try { using (File.Create(outPath + ".probe", 1, FileOptions.DeleteOnClose)) { } }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { outPath = Path.Combine(doc.Audio.CacheDir, name); }
@@ -335,7 +335,7 @@ public partial class MainWindow
             return;
         }
         if (cut) Timeline.SetCursor(plan.Start);
-        Notify((cut ? "Сохранено и вырезано: " : "Сохранено: ") + Path.GetFileName(plan.AudioPath) + (plan.TextFiles.Count > 0 ? " + " + string.Join(", ", plan.TextFiles.Select(t => Path.GetExtension(t.Path).TrimStart('.').ToUpperInvariant())) : "") +
+        Notify((cut ? "Сохранено и вырезано: " : "Сохранено: ") + Path.GetFileName(plan.ResultPath) + (plan.TextFiles.Count > 0 ? " + " + string.Join(", ", plan.TextFiles.Select(t => Path.GetExtension(t.Path).TrimStart('.').ToUpperInvariant())) : "") +
                (cut ? ". Ctrl+Z вернёт участок в проект (файлы останутся)." : "."));
     }
 
@@ -373,12 +373,12 @@ public partial class MainWindow
             if (done > 0) Notify($"Экспорт прерван. Полностью записано файлов: {done} из {plans.Count}; незавершённые удалены.");
             return;
         }
-        long bytes = plans.Sum(pl => new FileInfo(pl.AudioPath).Length);
-        string msg = $"Экспорт завершён за {sw.Elapsed.TotalSeconds:0.0} с.\nАудиофайлов: {plans.Count} ({Ui.Size(bytes)}), формат: {req.Encode.Describe(doc.Pcm.Channels)}.\n\nАудио: {Path.GetDirectoryName(plans[0].AudioPath)}" +
+        long bytes = plans.Sum(pl => new FileInfo(pl.ResultPath).Length);
+        string msg = $"Экспорт завершён за {sw.Elapsed.TotalSeconds:0.0} с.\nАудиофайлов: {plans.Count} ({Ui.Size(bytes)}), формат: {req.Encode.Describe(doc.Pcm.Channels)}.\n\nАудио: {Path.GetDirectoryName(plans[0].ResultPath)}" +
                      (plans[0].TextFiles.Count > 0 ? $"\nТекст: {Path.GetDirectoryName(plans[0].TextFiles[0].Path)}" : "");
         Notify($"Экспорт завершён: {plans.Count} файл(ов), {Ui.Size(bytes)}.");
         if (Dialogs.Confirm(this, "Экспорт завершён", msg, "Открыть папку", "Закрыть"))
-            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{plans[0].AudioPath}\"") { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{plans[0].ResultPath}\"") { UseShellExecute = true });
     }
 
     // ================= Правка =================
@@ -654,6 +654,44 @@ public partial class MainWindow
         Notify($"Модель предложила отрезков: {found.Count} (за {sw.Elapsed.TotalSeconds:0} с). Проверьте границы на слух и поправьте флажки мышью; правая кнопка по отрезку — «Открыть в отдельном окне». Ctrl+Z отменяет всю разметку.");
     }
 
+    /// <summary>Копирует ссылку на ролик YouTube с отметкой времени, соответствующей позиции в ОРИГИНАЛЬНОЙ записи.</summary>
+    private void CopyYoutubeLink(long timelinePos)
+    {
+        if (_doc is null) return;
+        if (YoutubeLink.VideoId(_doc.SourceUrl) is null)
+        {
+            if (!Dialogs.Confirm(this, "Ссылка на YouTube", "Для этой записи не указана ссылка на ролик YouTube (запись открыта как локальный файл).\n\nУказать ссылку сейчас?", "Указать")) return;
+            SetSourceUrl();
+            if (YoutubeLink.VideoId(_doc.SourceUrl) is null) return;
+        }
+        double sec = _doc.ToSec(_doc.State.TimelineToSource(Math.Clamp(timelinePos, 0, _doc.State.Length)));
+        string link = YoutubeLink.At(_doc.SourceUrl, sec)!;
+        try
+        {
+            Clipboard.SetText(link);
+            Notify($"Скопировано: {link}  (время в оригинальном ролике {TimeFmt.Hms(sec)})");
+        }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+            Dialogs.Info(this, "Ссылка на YouTube", "Буфер обмена сейчас занят другой программой. Ссылка:\n\n" + link);
+        }
+    }
+
+    private void SetSourceUrl()
+    {
+        if (_doc is null) return;
+        var text = Dialogs.Input(this, "Ссылка на ролик YouTube", "Ссылка на ролик, из которого взята эта запись (нужна для ссылок с отметкой времени):", _doc.SourceUrl ?? "https://");
+        if (text is null) return;
+        if (YoutubeLink.VideoId(text) is null)
+        {
+            Dialogs.Info(this, "Ссылка на ролик YouTube", "Это не похоже на ссылку YouTube. Пример: https://www.youtube.com/watch?v=… или https://youtu.be/…");
+            return;
+        }
+        _doc.SourceUrl = YoutubeLink.At(text, 0);
+        _doc.MarkDirty();
+        Notify("Ссылка на ролик сохранена в проекте: " + _doc.SourceUrl);
+    }
+
     private void RegionFromSelection()
     {
         if (_doc is null || !Timeline.HasSelection) return;
@@ -850,6 +888,21 @@ public partial class MainWindow
         _doc.Effects = fx;
         _doc.MarkDirty();
         Notify(fx.Any ? $"Обработка при экспорте: {fx.Summary()}. Исходник и монтаж не изменены." : "Обработка звука выключена.");
+    }
+
+    /// <summary>Запускает «AudioMark Плеер» — отдельную программу для прослушивания экспортированных отрезков.</summary>
+    private void OpenPlayer()
+    {
+        string b = AppContext.BaseDirectory;
+        string[] candidates = [Path.Combine(b, "player", "AudioMarkPlayer.exe"), Path.Combine(b, "AudioMarkPlayer.exe")];
+        var exe = candidates.FirstOrDefault(File.Exists);
+        if (exe is null) { Dialogs.Info(this, "Плеер отрезков", "Не найден AudioMarkPlayer.exe (папка player рядом с программой)."); return; }
+        try
+        {
+            App.Settings.Save(); // плеер берёт папки «Аудио» и «Текст» из настроек AudioMark
+            Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true });
+        }
+        catch (Exception ex) { Dialogs.Error(this, "Плеер отрезков", ex.Message); }
     }
 
     private void OpenManual()
