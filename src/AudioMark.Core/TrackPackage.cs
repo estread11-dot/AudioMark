@@ -32,8 +32,22 @@ public static class TrackPackage
     public static string ReadMeta(string path)
     {
         using var fs = File.OpenRead(path);
-        ReadMagic(fs);
-        return Encoding.UTF8.GetString(ReadBlock(fs, 1));
+        return ReadMeta(fs);
+    }
+
+    /// <summary>Описание отрезка из потока (читается только начало файла). Поток может не уметь перемотку.</summary>
+    public static string ReadMeta(Stream s)
+    {
+        if (!Exact(s, Magic.Length).AsSpan().SequenceEqual(Magic)) throw new InvalidDataException("Это не файл отрезка AudioMark.");
+        return Encoding.UTF8.GetString(ReadBlock(s, 1, false));
+    }
+
+    /// <summary>Расшифровывает звук из потока (читается подряд, без перемотки) в указанный файл.</summary>
+    public static void ExtractAudio(Stream s, string target)
+    {
+        if (!Exact(s, Magic.Length).AsSpan().SequenceEqual(Magic)) throw new InvalidDataException("Это не файл отрезка AudioMark.");
+        ReadBlock(s, 1, false);
+        File.WriteAllBytes(target, ReadBlock(s, 2, false));
     }
 
     /// <summary>Расшифровывает звук в указанный файл.</summary>
@@ -58,9 +72,10 @@ public static class TrackPackage
         s.Write(cipher);
     }
 
-    private static byte[] ReadBlock(Stream s, byte kind)
+    private static byte[] ReadBlock(Stream s, byte kind, bool seekable = true)
     {
-        int len = ReadLength(s);
+        int len = seekable ? ReadLength(s) : BitConverter.ToInt32(Exact(s, 4));
+        if (len < 0 || len > 1 << 30) throw new InvalidDataException("Файл отрезка повреждён.");
         var nonce = Exact(s, NonceSize);
         var tag = Exact(s, TagSize);
         var cipher = Exact(s, len);
@@ -94,7 +109,8 @@ public static class TrackPackage
     private static byte[] Exact(Stream s, int count)
     {
         var buf = new byte[count];
-        s.ReadExactly(buf);
+        try { s.ReadExactly(buf); }
+        catch (EndOfStreamException) { throw new InvalidDataException("Файл отрезка повреждён: он короче, чем должен быть."); }
         return buf;
     }
 }

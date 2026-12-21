@@ -166,20 +166,35 @@ public static partial class TrackLibrary
                 using var reader = new StreamReader(entry.Open());
                 json = reader.ReadToEnd();
             }
+            var item = FromTrackJson(json, Path.GetFileNameWithoutExtension(zipPath));
+            if (item is null) return null;
+            if (zip is not null && zip.GetEntry(item.ZipEntry!) is null) return null;
+            item.AudioPath = zipPath;
+            item.Modified = File.GetLastWriteTime(zipPath);
+            return item;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or KeyNotFoundException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Отрезок из описания track.json (без привязки к файлу: путь к звуку задаёт вызывающий).</summary>
+    public static TrackItem? FromTrackJson(string json, string fallbackTitle)
+    {
+        try
+        {
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
             if (!root.TryGetProperty("format", out var fmt) || fmt.GetString() != "AudioMark.Track") return null;
             string audio = root.GetProperty("audio").GetString() ?? "";
-            if (zip is not null && zip.GetEntry(audio) is null) return null;
             var item = new TrackItem
             {
-                Title = S(root, "title") ?? Path.GetFileNameWithoutExtension(zipPath),
+                Title = S(root, "title") ?? fallbackTitle,
                 Lecture = S(root, "lecture") ?? "",
                 DurationSec = root.TryGetProperty("durationSec", out var d) ? d.GetDouble() : 0,
-                AudioPath = zipPath,
                 ZipEntry = audio,
-                YoutubeUrl = S(root, "youtubeUrl"),
-                Modified = File.GetLastWriteTime(zipPath)
+                YoutubeUrl = S(root, "youtubeUrl")
             };
             if (root.TryGetProperty("sourceRanges", out var ranges))
             {
@@ -197,7 +212,7 @@ public static partial class TrackLibrary
                 }
             return item;
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or KeyNotFoundException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
         {
             return null;
         }

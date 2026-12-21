@@ -1,0 +1,331 @@
+using Android.App;
+using Android.Content;
+using Android.Content.PM;
+using Android.Media;
+using Android.Media.Session;
+using Android.OS;
+using AudioMark.Core;
+
+namespace AudioMark.Mobile;
+
+/// <summary>
+/// Проигрыватель, общий для экрана и фоновой службы. Живёт, пока жив процесс; служба удерживает процесс
+/// и процессор, поэтому звук продолжается при выключенном экране.
+/// </summary>
+public static class Player
+{
+    public static List<MobileTrack> Queue { get; private set; } = new();
+    public static int Index { get; private set; } = -1;
+    public static MobileTrack? Current => Index >= 0 && Index < Queue.Count ? Queue[Index] : null;
+    public static bool Prepared { get; private set; }
+    public static bool Playing { get; private set; }
+    public static string? Error { get; private set; }
+    public static float Speed { get; private set; } = 1f;
+    public static bool AutoNext { get; set; }
+    /// <summary>Состояние изменилось: другой отрезок, пуск, пауза, ошибка.</summary>
+    public static event Action? Changed;
+
+    private static MediaPlayer? _mp;
+    private static Context? _app;
+    private static bool _playWhenReady;
+    private static int _generation;
+
+    public static int PositionMs
+    {
+        get { try { return Prepared && _mp is not null ? _mp.CurrentPosition : 0; } catch (Java.Lang.IllegalStateException) { return 0; } }
+    }
+
+    public static int DurationMs
+    {
+        get { try { return Prepared && _mp is not null ? Math.Max(0, _mp.Duration) : 0; } catch (Java.Lang.IllegalStateException) { return 0; } }
+    }
+
+    public static void SetQueue(List<MobileTrack> tracks)
+    {
+        var cur = Current;
+        Queue = tracks;
+        Index = cur is null ? -1 : tracks.FindIndex(t => t.Key == cur.Key);
+    }
+
+    /// <summary>Открывает отрезок из очереди. Защищённый файл расшифровывается во временную папку приложения.</summary>
+    public static void Open(Context ctx, int index, bool play)
+    {
+        if (index < 0 || index >= Queue.Count) return;
+        _app = ctx.ApplicationContext!;
+        Release();
+        Index = index;
+        Error = null;
+        _playWhenReady = play;
+        int gen = ++_generation;
+        var track = Queue[index];
+        var app = _app;
+        Changed?.Invoke();
+        Task.Run(() =>
+        {
+            try
+            {
+                string? file = null;
+                if (track.Protected)
+                {
+                    var dir = new Java.IO.File(app.CacheDir, "audio");
+                    dir.Mkdirs();
+                    foreach (var old in dir.ListFiles() ?? []) old.Delete(); // расшифрованный звук прошлого отрезка не хранится
+                    file = Path.Combine(dir.AbsolutePath, "track" + Path.GetExtension(track.Item.ZipEntry ?? ".m4a"));
+                    using var s = app.ContentResolver!.OpenInputStream(track.Source)!;
+                    TrackPackage.ExtractAudio(s, file);
+                }
+                new Handler(Looper.MainLooper!).Post(() =>
+                {
+                    if (gen != _generation) return;
+                    try
+                    {
+                        var mp = new MediaPlayer();
+                        mp.SetAudioAttributes(new AudioAttributes.Builder()!.SetUsage(AudioUsageKind.Media)!.SetContentType(AudioContentType.Speech)!.Build()!);
+                        mp.SetWakeMode(app, WakeLockFlags.Partial);
+                        if (file is not null) mp.SetDataSource(file); else mp.SetDataSource(app, track.Source);
+                        mp.Prepared += (_, _) =>
+                        {
+                            if (gen != _generation) return;
+                            Prepared = true;
+                            if (_playWhenReady) Play(app); else Changed?.Invoke();
+                        };
+                        mp.Completion += (_, _) =>
+                        {
+                            if (gen != _generation) return;
+                            Playing = false;
+                            if (AutoNext && Index + 1 < Queue.Count) Open(app, Index + 1, true);
+                            else { try { mp.SeekTo(0); } catch (Java.Lang.IllegalStateException) { } Changed?.Invoke(); }
+                        };
+                        mp.Error += (_, e) =>
+                        {
+                            if (gen != _generation) return;
+                            Fail("Не удалось воспроизвести звук (код " + e.What + ").");
+                            e.Handled = true;
+                        };
+                        _mp = mp;
+                        mp.PrepareAsync();
+                    }
+                    catch (Exception ex) { Fail("Не удалось открыть звук: " + ex.Message); }
+                });
+            }
+            catch (Exception ex)
+            {
+                new Handler(Looper.MainLooper!).Post(() => { if (gen == _generation) Fail("Не удалось открыть отрезок: " + ex.Message); });
+            }
+        });
+    }
+
+    private static void Fail(string message)
+    {
+        Release();
+        Error = message;
+        Changed?.Invoke();
+    }
+
+    public static void Play(Context ctx)
+    {
+        if (Current is null) return;
+        if (!Prepared || _mp is null) { _playWhenReady = true; return; }
+        try
+        {
+            _mp.Start();
+            // скорость задаётся после пуска: у остановленного проигрывателя её установка сама запускает звук
+            _mp.PlaybackParams = new PlaybackParams().SetSpeed(Speed)!;
+            Playing = true;
+        }
+        catch (Java.Lang.IllegalStateException) { Playing = false; }
+        PlaybackService.Ensure(ctx);
+        Changed?.Invoke();
+    }
+
+    public static void Pause()
+    {
+        _playWhenReady = false;
+        try { if (_mp is not null && Prepared && _mp.IsPlaying) _mp.Pause(); } catch (Java.Lang.IllegalStateException) { }
+        Playing = false;
+        Changed?.Invoke();
+    }
+
+    public static void Toggle(Context ctx) { if (Playing) Pause(); else Play(ctx); }
+
+    public static void Seek(int ms)
+    {
+        try { if (_mp is not null && Prepared) _mp.SeekTo(Math.Clamp(ms, 0, Math.Max(0, DurationMs - 50))); } catch (Java.Lang.IllegalStateException) { }
+        Changed?.Invoke();
+    }
+
+    public static void Step(Context ctx, int delta)
+    {
+        int next = Index + delta;
+        if (next >= 0 && next < Queue.Count) Open(ctx, next, Playing || _playWhenReady);
+    }
+
+    public static void SetSpeed(float speed)
+    {
+        Speed = speed;
+        try { if (_mp is not null && Prepared && _mp.IsPlaying) _mp.PlaybackParams = new PlaybackParams().SetSpeed(speed)!; } catch (Java.Lang.IllegalStateException) { }
+        Changed?.Invoke();
+    }
+
+    public static void Release()
+    {
+        _generation++;
+        Prepared = false;
+        Playing = false;
+        var mp = _mp;
+        _mp = null;
+        if (mp is null) return;
+        try { mp.Release(); } catch (Java.Lang.Exception) { /* уже освобождён */ }
+    }
+}
+
+/// <summary>
+/// Фоновая служба воспроизведения: уведомление с кнопками, управление с экрана блокировки и гарнитуры.
+/// Пока она запущена, Android не останавливает звук при выключенном экране.
+/// </summary>
+[Service(Exported = false, ForegroundServiceType = ForegroundService.TypeMediaPlayback)]
+public sealed class PlaybackService : Service
+{
+    private const string Channel = "playback";
+    private const int NoteId = 1;
+    public const string ActionToggle = "audiomark.toggle", ActionNext = "audiomark.next", ActionPrev = "audiomark.prev", ActionStop = "audiomark.stop";
+
+    private MediaSession? _session;
+    private Noisy? _noisy;
+    private AudioManager? _audio;
+    private AudioFocusRequestClass? _focus;
+    private bool _foreground;
+
+    public static void Ensure(Context ctx) => ctx.StartForegroundService(new Intent(ctx, typeof(PlaybackService)));
+
+    public override IBinder? OnBind(Intent? intent) => null;
+
+    public override void OnCreate()
+    {
+        base.OnCreate();
+        var nm = (NotificationManager)GetSystemService(NotificationService)!;
+        nm.CreateNotificationChannel(new NotificationChannel(Channel, "Воспроизведение", NotificationImportance.Low) { Description = "Управление воспроизведением отрезков" });
+        _session = new MediaSession(this, "AudioMarkPlayer");
+        _session.SetCallback(new SessionCallback(this));
+        _session.Active = true;
+        _noisy = new Noisy();
+        RegisterReceiver(_noisy, new IntentFilter(AudioManager.ActionAudioBecomingNoisy));
+        _audio = (AudioManager)GetSystemService(AudioService)!;
+        _focus = new AudioFocusRequestClass.Builder(AudioFocus.Gain)
+            .SetAudioAttributes(new AudioAttributes.Builder()!.SetUsage(AudioUsageKind.Media)!.SetContentType(AudioContentType.Speech)!.Build()!)!
+            .SetOnAudioFocusChangeListener(new FocusListener())!.Build();
+        Player.Changed += Update;
+    }
+
+    public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
+    {
+        // служба, запущенная как фоновая, обязана сразу показать уведомление
+        Show();
+        switch (intent?.Action)
+        {
+            case ActionToggle: Player.Toggle(this); break;
+            case ActionNext: Player.Step(this, 1); break;
+            case ActionPrev: Player.Step(this, -1); break;
+            case ActionStop: Player.Pause(); Quit(); return StartCommandResult.NotSticky;
+        }
+        if (Player.Current is null) { Quit(); return StartCommandResult.NotSticky; }
+        return StartCommandResult.NotSticky;
+    }
+
+    private void Quit()
+    {
+        StopForeground(StopForegroundFlags.Remove);
+        _foreground = false;
+        StopSelf();
+    }
+
+    private void Update()
+    {
+        if (Player.Current is null) { Quit(); return; }
+        if (Player.Playing && _focus is not null) _audio?.RequestAudioFocus(_focus);
+        Show();
+    }
+
+    private PendingIntent Action(string action, int code) =>
+        PendingIntent.GetService(this, code, new Intent(this, typeof(PlaybackService)).SetAction(action), PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent)!;
+
+    private void Show()
+    {
+        var t = Player.Current;
+        string title = t?.Item.Title ?? "AudioMark Плеер", sub = t?.Item.Lecture ?? "";
+        if (_session is not null)
+        {
+            _session.SetMetadata(new MediaMetadata.Builder()
+                .PutString(MediaMetadata.MetadataKeyTitle, title)!
+                .PutString(MediaMetadata.MetadataKeyArtist, sub)!
+                .PutLong(MediaMetadata.MetadataKeyDuration, Player.DurationMs)!.Build());
+            _session.SetPlaybackState(new PlaybackState.Builder()
+                .SetActions(PlaybackState.ActionPlay | PlaybackState.ActionPause | PlaybackState.ActionPlayPause | PlaybackState.ActionSkipToNext | PlaybackState.ActionSkipToPrevious | PlaybackState.ActionSeekTo)!
+                .SetState(Player.Playing ? PlaybackStateCode.Playing : PlaybackStateCode.Paused, Player.PositionMs, Player.Playing ? Player.Speed : 0f)!.Build());
+        }
+        var open = PendingIntent.GetActivity(this, 0, new Intent(this, typeof(MainActivity)).AddFlags(ActivityFlags.SingleTop), PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
+        var b = new Notification.Builder(this, Channel)
+            .SetSmallIcon(Android.Resource.Drawable.IcMediaPlay)!
+            .SetContentTitle(title)!
+            .SetContentText(sub)!
+            .SetContentIntent(open)!
+            .SetVisibility(NotificationVisibility.Public)!
+            .SetOngoing(Player.Playing)!
+            .SetDeleteIntent(Action(ActionStop, 4))!
+            .AddAction(new Notification.Action.Builder(Android.Graphics.Drawables.Icon.CreateWithResource(this, Android.Resource.Drawable.IcMediaPrevious), "Предыдущий", Action(ActionPrev, 1)).Build())!
+            .AddAction(new Notification.Action.Builder(Android.Graphics.Drawables.Icon.CreateWithResource(this, Player.Playing ? Android.Resource.Drawable.IcMediaPause : Android.Resource.Drawable.IcMediaPlay), Player.Playing ? "Пауза" : "Играть", Action(ActionToggle, 2)).Build())!
+            .AddAction(new Notification.Action.Builder(Android.Graphics.Drawables.Icon.CreateWithResource(this, Android.Resource.Drawable.IcMediaNext), "Следующий", Action(ActionNext, 3)).Build())!
+            .SetStyle(new Notification.MediaStyle().SetMediaSession(_session?.SessionToken)!.SetShowActionsInCompactView(0, 1, 2))!;
+        var note = b.Build()!;
+        if (!_foreground || Player.Playing)
+        {
+            if (Build.VERSION.SdkInt >= BuildVersionCodes.Q) StartForeground(NoteId, note, ForegroundService.TypeMediaPlayback);
+            else StartForeground(NoteId, note);
+            _foreground = true;
+        }
+        else ((NotificationManager)GetSystemService(NotificationService)!).Notify(NoteId, note);
+        // на паузе уведомление можно смахнуть: служба перестаёт быть «обязательной», но остаётся в памяти
+        if (!Player.Playing && _foreground) { StopForeground(StopForegroundFlags.Detach); _foreground = false; }
+    }
+
+    public override void OnTaskRemoved(Intent? rootIntent)
+    {
+        // приложение смахнули из списка недавних: на паузе плеер закрывается, при воспроизведении продолжает играть
+        if (!Player.Playing) { Player.Release(); Quit(); }
+        base.OnTaskRemoved(rootIntent);
+    }
+
+    public override void OnDestroy()
+    {
+        Player.Changed -= Update;
+        if (_noisy is not null) UnregisterReceiver(_noisy);
+        if (_focus is not null) _audio?.AbandonAudioFocusRequest(_focus);
+        _session?.Release();
+        base.OnDestroy();
+    }
+
+    private sealed class SessionCallback(PlaybackService svc) : MediaSession.Callback
+    {
+        public override void OnPlay() => Player.Play(svc);
+        public override void OnPause() => Player.Pause();
+        public override void OnSkipToNext() => Player.Step(svc, 1);
+        public override void OnSkipToPrevious() => Player.Step(svc, -1);
+        public override void OnSeekTo(long pos) => Player.Seek((int)pos);
+        public override void OnStop() => Player.Pause();
+    }
+
+    /// <summary>Наушники отключили — ставим паузу, чтобы звук не пошёл из динамика.</summary>
+    private sealed class Noisy : BroadcastReceiver
+    {
+        public override void OnReceive(Context? context, Intent? intent) => Player.Pause();
+    }
+
+    /// <summary>Звонок или другое приложение забрало звук — пауза.</summary>
+    private sealed class FocusListener : Java.Lang.Object, AudioManager.IOnAudioFocusChangeListener
+    {
+        public void OnAudioFocusChange(AudioFocus focusChange)
+        {
+            if (focusChange is AudioFocus.Loss or AudioFocus.LossTransient) Player.Pause();
+        }
+    }
+}

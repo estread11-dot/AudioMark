@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- «AudioMark Плеер» для Android: те же отрезки (.amtrack и пары «звук + текст»), печатающийся текст,
+       воспроизведение при выключенном экране. Разбор форматов общий с Windows — из AudioMark.Core. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>AudioMark.Mobile</RootNamespace>
+    <AssemblyName>AudioMarkPlayer</AssemblyName>
+    <ApplicationId>io.github.audiomark.player</ApplicationId>
+    <ApplicationTitle>AudioMark Плеер</ApplicationTitle>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>1.0.0</ApplicationDisplayVersion>
+    <AndroidPackageFormat>apk</AndroidPackageFormat>
+    <RuntimeIdentifiers>android-arm64;android-x64</RuntimeIdentifiers>
+    <!-- сборщику нужна Java 21; подходящая обычно лежит в папке .jdks (её ставят Android Studio и IDE JetBrains) -->
+    <JavaSdkDirectory Condition="'$(JavaSdkDirectory)' == '' And Exists('$(USERPROFILE)\.jdks\jbr-21.0.11')">$(USERPROFILE)\.jdks\jbr-21.0.11</JavaSdkDirectory>
+    <AndroidSdkDirectory Condition="'$(AndroidSdkDirectory)' == '' And Exists('$(LOCALAPPDATA)\Android\Sdk')">$(LOCALAPPDATA)\Android\Sdk</AndroidSdkDirectory>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\AudioMark.Core\AudioMark.Core.csproj" />
+  </ItemGroup>
+</Project>
