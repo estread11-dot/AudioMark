@@ -12,8 +12,8 @@
     <AssemblyName>AudioMarkPlayer</AssemblyName>
     <ApplicationId>io.github.audiomark.player</ApplicationId>
     <ApplicationTitle>AudioMark Плеер</ApplicationTitle>
-    <ApplicationVersion>2</ApplicationVersion>
-    <ApplicationDisplayVersion>1.1.0</ApplicationDisplayVersion>
+    <ApplicationVersion>3</ApplicationVersion>
+    <ApplicationDisplayVersion>1.2.0</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <RuntimeIdentifiers>android-arm64;android-x64</RuntimeIdentifiers>
     <!-- сборщику нужна Java 21; подходящая обычно лежит в папке .jdks (её ставят Android Studio и IDE JetBrains) -->
@@ -22,5 +22,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\AudioMark.Core\AudioMark.Core.csproj" />
+    <!-- чтение QR-кода при подключении к компьютеру -->
+    <PackageReference Include="ZXing.Net" Version="0.16.11" />
+    <AndroidAsset Include="..\..\licenses\ZXing.Net-LICENSE.txt" Link="Assets\ZXing.Net-LICENSE.txt" />
   </ItemGroup>
 </Project>

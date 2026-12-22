@@ -8,6 +8,7 @@ using Android.Text;
 using Android.Text.Style;
 using Android.Util;
 using Android.Views;
+using Android.Views.InputMethods;
 using Android.Widget;
 using AudioMark.Core;
 
@@ -22,7 +23,7 @@ namespace AudioMark.Mobile;
     Theme = "@android:style/Theme.DeviceDefault.NoActionBar")]
 public sealed class MainActivity : Activity
 {
-    private const int PickFolder = 1;
+    private const int PickFolder = 1, ScanCode = 3;
     private static readonly float[] Speeds = [0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f];
 
     private Palette _p = Palette.All[0];
@@ -37,6 +38,7 @@ public sealed class MainActivity : Activity
     private bool _scanning, _scanAgain;
     private static bool _restored; // последний отрезок восстанавливается один раз за запуск
     private long _lastAutoSync = -60_000;
+    private Action<string, string>? _fillCloud; // поля открытого окна «Облако»
     private string _status = "";
     private readonly Handler _ui = new(Looper.MainLooper!);
     private Java.Lang.Runnable? _tick;
@@ -110,12 +112,25 @@ public sealed class MainActivity : Activity
             Rescan();
         }
         else if (!quiet && result is not null) Rescan();
+        else if (!quiet && _fillCloud is null) Toast.MakeText(this, PhoneCloud.Status, ToastLength.Long)!.Show(); // окно уже закрыли
+    }
+
+    /// <summary>Подключение по QR-коду: код и адреса берутся из него, синхронизация начинается сразу.</summary>
+    private async Task Pair(string link)
+    {
+        if (!Cloud.TryParsePairing(link, out var code, out var address)) return;
+        _lastAutoSync = System.Environment.TickCount64; // после камеры приложение «просыпается» — тихая проверка не нужна
+        Prefs.SetCloudCode(this, code);
+        Prefs.SetCloudAddress(this, address);
+        if (_fillCloud is { } fill) fill(code, address); else ShowCloud();
+        while (PhoneCloud.Busy) await Task.Delay(200);
+        await SyncCloud(quiet: false);
     }
 
     private void ShowCloud()
     {
         var box = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        box.SetPadding(Dp(22), Dp(6), Dp(22), 0);
+        box.SetPadding(Dp(22), Dp(6), Dp(22), Dp(6));
         TextView Note(string text, float size = 13.5f)
         {
             var t = new TextView(this) { Text = text };
@@ -123,18 +138,27 @@ public sealed class MainActivity : Activity
             box.AddView(t, Lp(Match, Wrap, 0, 0, Dp(8), 0, 0));
             return t;
         }
-        Note("Отрезки с компьютера по домашней сети Wi‑Fi. На компьютере откройте плеер AudioMark → «Облако», включите раздачу и введите сюда код.");
-        var code = new EditText(this) { Hint = "Код: XXXX-XXXX-XXXX", Text = Prefs.CloudCode(this), InputType = InputTypes.ClassText | InputTypes.TextFlagCapCharacters | InputTypes.TextFlagNoSuggestions };
+        Note("Отрезки с компьютера по домашней сети Wi‑Fi. На компьютере откройте плеер AudioMark → «Облако для телефона» — там будет QR-код.");
+        var scan = new Button(this) { Text = "Сканировать QR-код" };
+        box.AddView(scan, Lp(Match, Wrap, 0, 0, Dp(10), 0, 0));
+        // ответ — сразу под кнопкой: внизу окна его закрывала бы клавиатура
+        var status = Note("", 15);
+        var progress = new ProgressBar(this, null, Android.Resource.Attribute.ProgressBarStyleHorizontal) { Indeterminate = true };
+        box.AddView(progress, Lp(Match, Wrap));
+        Note("Или вручную:").SetPadding(0, Dp(6), 0, 0);
+        var code = new EditText(this) { Hint = "Код: XXXX-XXXX-XXXX", Text = Prefs.CloudCode(this), InputType = InputTypes.ClassText | InputTypes.TextFlagCapCharacters | InputTypes.TextFlagNoSuggestions | InputTypes.TextVariationVisiblePassword };
         code.SetSingleLine(true);
+        code.ImeOptions = (ImeAction)((int)ImeAction.Done | (int)ImeFlags.ForceAscii); // в коде только латиница и цифры
         box.AddView(code, Lp(Match, Wrap));
         var address = new EditText(this) { Hint = "Адрес компьютера (найдётся сам)", Text = Prefs.CloudAddress(this), InputType = InputTypes.ClassText | InputTypes.TextVariationUri };
         address.SetSingleLine(true);
         box.AddView(address, Lp(Match, Wrap));
         var auto = new CheckBox(this) { Text = "Проверять новое при открытии приложения", Checked = Prefs.CloudAuto(this) };
         box.AddView(auto, Lp(Match, Wrap));
-        var status = Note(PhoneCloud.Status, 14);
 
-        var dialog = new AlertDialog.Builder(this).SetTitle("Облако AudioMark")!.SetView(box)!
+        var scroll = new ScrollView(this);
+        scroll.AddView(box);
+        var dialog = new AlertDialog.Builder(this).SetTitle("Облако AudioMark")!.SetView(scroll)!
             .SetPositiveButton("Синхронизировать", (_, _) => { })!.SetNegativeButton("Закрыть", (_, _) => { })!.Create()!;
         void Save()
         {
@@ -142,19 +166,41 @@ public sealed class MainActivity : Activity
             Prefs.SetCloudAddress(this, address.Text?.Trim() ?? "");
             Prefs.SetCloudAuto(this, auto.Checked);
         }
+        void Say(string text)
+        {
+            status.Text = text;
+            status.Visibility = text.Length > 0 ? ViewStates.Visible : ViewStates.Gone;
+        }
         void Update()
         {
-            status.Text = PhoneCloud.Status;
+            Say(PhoneCloud.Status);
+            progress.Visibility = PhoneCloud.Busy ? ViewStates.Visible : ViewStates.Gone;
             if (dialog.GetButton((int)DialogButtonType.Positive) is { } b) b.Enabled = !PhoneCloud.Busy;
         }
+        void HideKeyboard()
+        {
+            ((InputMethodManager)GetSystemService(InputMethodService)!).HideSoftInputFromWindow(box.WindowToken, HideSoftInputFlags.None);
+            code.ClearFocus();
+            address.ClearFocus();
+            scroll.SmoothScrollTo(0, 0);
+        }
         PhoneCloud.Changed += Update;
-        dialog.DismissEvent += (_, _) => { PhoneCloud.Changed -= Update; Save(); };
+        _fillCloud = (c, a) => { code.Text = c; address.Text = a; HideKeyboard(); };
+        dialog.DismissEvent += (_, _) => { PhoneCloud.Changed -= Update; _fillCloud = null; Save(); };
+        dialog.Window!.SetSoftInputMode(SoftInput.AdjustResize | SoftInput.StateHidden);
         dialog.Show();
+        scan.Click += (_, _) =>
+        {
+            Save();
+            HideKeyboard();
+            StartActivityForResult(new Intent(this, typeof(ScanActivity)), ScanCode);
+        };
         // кнопка не закрывает окно: ход синхронизации виден здесь же
         dialog.GetButton((int)DialogButtonType.Positive)!.Click += (_, _) =>
         {
             Save();
-            if (!Cloud.IsValidCode(Prefs.CloudCode(this))) { status.Text = "Введите код из 12 знаков — он показан на компьютере в окне «Облако»."; return; }
+            HideKeyboard();
+            if (!Cloud.IsValidCode(Prefs.CloudCode(this))) { Say("Введите код из 12 знаков — он показан на компьютере в окне «Облако». Или сканируйте QR-код."); return; }
             _lastAutoSync = System.Environment.TickCount64;
             _ = SyncCloud(quiet: false);
         };
@@ -226,6 +272,7 @@ public sealed class MainActivity : Activity
     protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
     {
         base.OnActivityResult(requestCode, resultCode, data);
+        if (requestCode == ScanCode && resultCode == Result.Ok && data?.GetStringExtra(ScanActivity.ResultText) is { } link) _ = Pair(link);
         if (requestCode != PickFolder || resultCode != Result.Ok || data?.Data is not { } uri) return;
         try { ContentResolver!.TakePersistableUriPermission(uri, ActivityFlags.GrantReadUriPermission); }
         catch (Java.Lang.SecurityException) { Toast.MakeText(this, "Android не дал доступ к этой папке.", ToastLength.Long)!.Show(); return; }
@@ -418,7 +465,7 @@ public sealed class MainActivity : Activity
     }
 
     /// <summary>Содержимое не заходит под строку состояния и панель навигации.</summary>
-    private sealed class InsetLayout(Context ctx) : LinearLayout(ctx)
+    internal sealed class InsetLayout(Context ctx) : LinearLayout(ctx)
     {
         public override WindowInsets? OnApplyWindowInsets(WindowInsets? insets)
         {

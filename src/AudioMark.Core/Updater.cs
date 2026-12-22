@@ -13,7 +13,7 @@ public sealed record UpdateInfo(Version Version, string Tag, string Url, long Si
 public static class Updater
 {
     public const string Repository = "estread11-dot/AudioMark";
-    public const string AssetName = "Setup.exe";
+    public const string AssetName = "AudioMarkEditor-Setup.exe";
 
     private static readonly HttpClient Http = CreateClient();
 
@@ -72,7 +72,7 @@ public static class Updater
         }
     }
 
-    public static string InstallerPath(UpdateInfo info) => Path.Combine(UpdateDir, $"Setup-{info.Version}.exe");
+    public static string InstallerPath(UpdateInfo info) => Path.Combine(UpdateDir, $"AudioMarkEditor-Setup-{info.Version}.exe");
 
     /// <summary>Скачивает установщик и проверяет размер и контрольную сумму. Неполный или повреждённый файл не остаётся.</summary>
     public static async Task<string> DownloadAsync(UpdateInfo info, IProgress<OpProgress>? progress, CancellationToken ct)

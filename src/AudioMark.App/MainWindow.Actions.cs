@@ -907,13 +907,32 @@ public partial class MainWindow
         Notify(fx.Any ? $"Обработка при экспорте: {fx.Summary()}. Исходник и монтаж не изменены." : "Обработка звука выключена.");
     }
 
+    /// <summary>Раздел удаления, который создаёт установщик плеера (идентификатор из installer\AudioMarkPlayer.iss).</summary>
+    private const string PlayerUninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\{3E7B9D52-6A1C-4F08-B2D4-91C5A7E0F3B6}_is1";
+
+    /// <summary>Где лежит «AudioMark Плеер»: рядом с программой (сборка из папки) или там, куда его поставил свой установщик.</summary>
+    private static string? FindPlayer()
+    {
+        string b = AppContext.BaseDirectory;
+        List<string> candidates = [Path.Combine(b, "player", "AudioMarkPlayer.exe"), Path.Combine(b, "AudioMarkPlayer.exe")];
+        foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine })
+        {
+            using var key = hive.OpenSubKey(PlayerUninstallKey);
+            if (key?.GetValue("InstallLocation") is string { Length: > 0 } dir) candidates.Add(Path.Combine(dir, "AudioMarkPlayer.exe"));
+        }
+        return candidates.FirstOrDefault(File.Exists);
+    }
+
     /// <summary>Запускает «AudioMark Плеер» — отдельную программу для прослушивания экспортированных отрезков.</summary>
     private void OpenPlayer()
     {
-        string b = AppContext.BaseDirectory;
-        string[] candidates = [Path.Combine(b, "player", "AudioMarkPlayer.exe"), Path.Combine(b, "AudioMarkPlayer.exe")];
-        var exe = candidates.FirstOrDefault(File.Exists);
-        if (exe is null) { Dialogs.Info(this, "Плеер отрезков", "Не найден AudioMarkPlayer.exe (папка player рядом с программой)."); return; }
+        var exe = FindPlayer();
+        if (exe is null)
+        {
+            if (Dialogs.Confirm(this, "Плеер отрезков", "«AudioMark Плеер» ставится отдельно: скачайте AudioMarkPlayer-Setup.exe со страницы загрузки и установите.\n\nОткрыть эту страницу в браузере?", "Открыть страницу"))
+                Process.Start(new ProcessStartInfo($"https://github.com/{Updater.Repository}/releases/latest") { UseShellExecute = true });
+            return;
+        }
         try
         {
             App.Settings.Save(); // плеер берёт папки «Аудио» и «Текст» из настроек AudioMark

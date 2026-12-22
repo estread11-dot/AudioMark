@@ -438,15 +438,15 @@ Section("7д. Повторный импорт по ссылке: проект и
 // ---------- 7е ----------
 Section("7е. Автообновление: разбор ответа GitHub и проверка скачанного файла");
 {
-    string rel(string tag, string url, bool draft = false, bool pre = false, string name = "Setup.exe") =>
+    string rel(string tag, string url, bool draft = false, bool pre = false, string name = "AudioMarkEditor-Setup.exe") =>
         $$"""{"tag_name":"{{tag}}","draft":{{(draft ? "true" : "false")}},"prerelease":{{(pre ? "true" : "false")}},"body":"Что нового","assets":[{"name":"{{name}}","size":5,"digest":"sha256:2CF24DBA5FB0A30E26E83B2AC5B9E29E1B161E5C1FA7425E73043362938B9824","browser_download_url":"{{url}}"}]}""";
-    string good = "https://github.com/estread11-dot/AudioMark/releases/download/v9.9.9/Setup.exe";
+    string good = "https://github.com/estread11-dot/AudioMark/releases/download/v9.9.9/AudioMarkEditor-Setup.exe";
     var u = Updater.ParseRelease(rel("v9.9.9", good));
     Check(u is { Size: 5 } && u.Version == new Version(9, 9, 9) && u.Sha256 is not null && u.Notes == "Что нового", "Релиз с установщиком разобран: версия, размер, контрольная сумма");
-    Check(Updater.ParseRelease(rel("v9.9.9", "https://example.com/Setup.exe")) is null, "Установщик с постороннего адреса отвергается");
-    Check(Updater.ParseRelease(rel("v9.9.9", "https://github.com/someone-else/AudioMark/releases/download/v9.9.9/Setup.exe")) is null, "Установщик из чужого репозитория отвергается");
+    Check(Updater.ParseRelease(rel("v9.9.9", "https://example.com/AudioMarkEditor-Setup.exe")) is null, "Установщик с постороннего адреса отвергается");
+    Check(Updater.ParseRelease(rel("v9.9.9", "https://github.com/someone-else/AudioMark/releases/download/v9.9.9/AudioMarkEditor-Setup.exe")) is null, "Установщик из чужого репозитория отвергается");
     Check(Updater.ParseRelease(rel("v9.9.9", good, draft: true)) is null && Updater.ParseRelease(rel("v9.9.9", good, pre: true)) is null && Updater.ParseRelease(rel("v9.9.9", good, name: "Other.exe")) is null && Updater.ParseRelease(rel("мусор", good)) is null,
-        "Черновики, предварительные версии, релизы без Setup.exe и без номера версии пропускаются");
+        "Черновики, предварительные версии, релизы без установщика редактора и без номера версии пропускаются");
     Check(Updater.ParseVersion("v1.3.0") == new Version(1, 3, 0) && Updater.ParseVersion("1.2") == new Version(1, 2, 0) && new Version(1, 3, 0) > new Version(1, 2, 9) && !(new Version(1, 3, 0) > new Version(1, 3, 0)), "Сравнение версий: 1.3.0 новее 1.2.9 и не новее самой себя");
     string f = Path.Combine(outDir, "upd.bin");
     File.WriteAllText(f, "hello", new UTF8Encoding(false));
@@ -626,6 +626,15 @@ Section("7л. Облако: телефон забирает отрезки с к
     Check(refused && logged, "Чужой код отклоняется и попадает в журнал");
     var found = await CloudClient.DiscoverAsync(server.Port, TimeSpan.FromSeconds(2), default);
     Check(found.Any(e => e.Port == server.Port), "Компьютер находится в сети сам, без ввода адреса", string.Join(", ", found));
+
+    string link = Cloud.PairingLink(code, ["192.168.1.50", "10.0.0.5"]);
+    Check(Cloud.TryParsePairing(link, out var scanned, out var places) && scanned == code && places == $"192.168.1.50:{Cloud.Port}, 10.0.0.5:{Cloud.Port}",
+        "QR-код передаёт телефону код и адреса компьютера", link.Replace(Cloud.NormalizeCode(code), "…"));
+    Check(Cloud.TryParsePairing("audiomark://cloud?code=" + code + "&at=8.8.8.8:47815,192.168.1.2:47815", out _, out var home) && home == "192.168.1.2:47815"
+          && !Cloud.TryParsePairing("https://example.com/?code=" + code, out _, out _) && !Cloud.TryParsePairing("audiomark://cloud?code=ABC&at=", out _, out _),
+        "Чужой QR-код и адреса вне домашней сети не принимаются", home);
+    var listed = await CloudClient.SyncAsync(code, "127.0.0.1:1, " + address, phone, null, default, server.Port);
+    Check(listed.Address == address, "Из нескольких адресов берётся тот, что отвечает", listed.Address);
 }
 
 // ---------- 7м ----------

@@ -1,7 +1,10 @@
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using AudioMark.Core;
 
 namespace AudioMark.App;
@@ -55,6 +58,18 @@ public sealed class CloudHost : IDisposable
         catch (NetworkInformationException) { return []; }
     }
 
+    /// <summary>Работает ли сейчас VPN: с ним телефон часто не видит компьютер.</summary>
+    public static bool VpnActive()
+    {
+        try
+        {
+            return NetworkInterface.GetAllNetworkInterfaces().Any(n => n.OperationalStatus == OperationalStatus.Up
+                && (n.NetworkInterfaceType == NetworkInterfaceType.Ppp
+                    || Regex.IsMatch(n.Name + " " + n.Description, @"mullvad|wireguard|wintun|openvpn|tap-windows|nordlynx|\bvpn\b", RegexOptions.IgnoreCase)));
+        }
+        catch (NetworkInformationException) { return false; }
+    }
+
     public void Dispose() => _server?.Dispose();
 }
 
@@ -83,26 +98,42 @@ public sealed class CloudDialog : ThemedWindow
                 details.Children.Add(e);
             }
             if (!host.Running) return;
-            details.Children.Add(Ui.Text("Код для телефона и планшета (вводится один раз):", 13, true));
-            var code = new TextBox { Text = App.Settings.CloudCode, IsReadOnly = true, FontSize = 26, FontWeight = FontWeights.SemiBold, BorderThickness = new Thickness(0), Padding = new Thickness(0), Margin = new Thickness(0, 2, 0, 0) };
+            if (CloudHost.VpnActive())
+            {
+                var warning = Ui.Text("Сейчас на компьютере включён VPN, и телефон может его не увидеть. Разрешите в VPN доступ к локальной сети " +
+                                      "(в Mullvad: Settings → VPN settings → Local network sharing) или выключите VPN на время синхронизации.", 13);
+                warning.SetResourceReference(TextBlock.ForegroundProperty, "Review");
+                details.Children.Add(warning.Margin(0, 0, 0, 12));
+            }
+            var addresses = CloudHost.Addresses();
+            var columns = new Grid();
+            columns.ColumnDefinitions.Add(new ColumnDefinition());
+            columns.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var left = new StackPanel { Margin = new Thickness(0, 0, 18, 0) };
+            columns.Children.Add(left);
+            var qr = new Border { Child = QrImage(Cloud.PairingLink(App.Settings.CloudCode, addresses), 200), Background = Brushes.White, Padding = new Thickness(4), CornerRadius = new CornerRadius(8), VerticalAlignment = VerticalAlignment.Top };
+            Grid.SetColumn(qr, 1);
+            columns.Children.Add(qr);
+            details.Children.Add(columns);
+
+            left.Children.Add(Ui.Text("На телефоне: AudioMark Плеер → «Облако» → «Сканировать QR-код» и наведите камеру на этот квадрат. Набирать ничего не нужно.", 13));
+            left.Children.Add(Ui.Text("Или вручную по коду:", 13, true).Margin(0, 12, 0, 0));
+            var code = new TextBox { Text = App.Settings.CloudCode, IsReadOnly = true, FontSize = 24, FontWeight = FontWeights.SemiBold, BorderThickness = new Thickness(0), Padding = new Thickness(0), Margin = new Thickness(0, 2, 0, 0) };
             code.SetResourceReference(BackgroundProperty, "Bg");
-            details.Children.Add(code);
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 10) };
+            left.Children.Add(code);
+            if (addresses.Count > 0) left.Children.Add(Ui.Text($"Адрес, если компьютер не найдётся сам: {string.Join(" или ", addresses)}", 12, true));
+            var row = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
             var copy = Ui.Button("Скопировать код", () => Clipboard.SetText(App.Settings.CloudCode), false, "copy");
             copy.Margin = new Thickness(0);
             row.Children.Add(copy);
             row.Children.Add(Ui.Button("Новый код", () =>
             {
-                if (!Dialogs.Confirm(this, "Новый код", "Заменить код? Устройствам, подключённым по старому коду, придётся ввести новый.", "Заменить")) return;
+                if (!Dialogs.Confirm(this, "Новый код", "Заменить код? Устройствам, подключённым по старому коду, придётся подключиться заново.", "Заменить")) return;
                 App.Settings.CloudCode = Cloud.NewCode();
                 App.Settings.Save();
                 host.Apply();
             }));
-            details.Children.Add(row);
-            var addresses = CloudHost.Addresses();
-            details.Children.Add(Ui.Text(
-                "На телефоне: откройте AudioMark Плеер → «Облако» → введите код. Компьютер найдётся сам" +
-                (addresses.Count > 0 ? $"; если нет — впишите адрес {string.Join(" или ", addresses)}." : "."), 13));
+            left.Children.Add(row);
             details.Children.Add(Ui.Text(
                 "• Раздача работает, пока этот плеер открыт.\n" +
                 "• При первом включении Windows спросит разрешение на доступ к сети — разрешите для частных сетей.\n" +
@@ -120,8 +151,33 @@ public sealed class CloudDialog : ThemedWindow
             host.Apply();
         };
         host.Changed += Fill;
-        Closed += (_, _) => host.Changed -= Fill;
+        // VPN включили или выключили, сменился адрес — предупреждение и QR-код обновляются сами
+        NetworkAddressChangedEventHandler network = (_, _) => Dispatcher.BeginInvoke(Fill);
+        NetworkChange.NetworkAddressChanged += network;
+        Closed += (_, _) => { host.Changed -= Fill; NetworkChange.NetworkAddressChanged -= network; };
         SetBody(body, Ui.Button("Готово", Close, true));
         Fill();
+    }
+
+    /// <summary>QR-код для телефона: чёрное на белом при любой теме — так камера читает его надёжнее.</summary>
+    private static System.Windows.Controls.Image QrImage(string text, double size)
+    {
+        var hints = new Dictionary<ZXing.EncodeHintType, object>
+        {
+            [ZXing.EncodeHintType.ERROR_CORRECTION] = ZXing.QrCode.Internal.ErrorCorrectionLevel.M,
+            [ZXing.EncodeHintType.MARGIN] = 3,
+        };
+        var matrix = new ZXing.QrCode.QRCodeWriter().encode(text, ZXing.BarcodeFormat.QR_CODE, 0, 0, hints);
+        var pixels = new byte[matrix.Width * matrix.Height];
+        for (int y = 0; y < matrix.Height; y++)
+            for (int x = 0; x < matrix.Width; x++)
+                pixels[y * matrix.Width + x] = matrix[x, y] ? (byte)0 : (byte)255;
+        var image = new System.Windows.Controls.Image
+        {
+            Width = size, Height = size,
+            Source = BitmapSource.Create(matrix.Width, matrix.Height, 96, 96, PixelFormats.Gray8, null, pixels, matrix.Width),
+        };
+        RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.NearestNeighbor);
+        return image;
     }
 }

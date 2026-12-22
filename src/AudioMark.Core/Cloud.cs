@@ -43,6 +43,38 @@ public static partial class Cloud
 
     public static bool IsValidCode(string code) => NormalizeCode(code).Length == 12;
 
+    private const string PairingPrefix = "audiomark://cloud?";
+
+    /// <summary>Текст QR-кода, по которому телефон подключается без набора: код и адреса компьютера.</summary>
+    public static string PairingLink(string code, IEnumerable<string> addresses, int port = Port) =>
+        $"{PairingPrefix}code={NormalizeCode(code)}&at={string.Join(',', addresses.Select(a => a + ":" + port))}";
+
+    /// <summary>
+    /// Разбирает QR-код: код возвращается в виде XXXX-XXXX-XXXX, адреса — через запятую.
+    /// Берутся только адреса домашней сети: чужой QR-код не должен увести приложение на сервер в интернете.
+    /// </summary>
+    public static bool TryParsePairing(string? link, out string code, out string addresses)
+    {
+        code = addresses = "";
+        if (link is null || !link.StartsWith(PairingPrefix, StringComparison.OrdinalIgnoreCase)) return false;
+        var fields = new Dictionary<string, string>();
+        foreach (var part in link[PairingPrefix.Length..].Split('&'))
+            if (part.Split('=', 2) is [var key, var value]) fields[key] = value;
+        if (!fields.TryGetValue("code", out var raw) || !IsValidCode(raw)) return false;
+        var plain = NormalizeCode(raw);
+        code = $"{plain[..4]}-{plain[4..8]}-{plain[8..]}";
+        addresses = string.Join(", ", fields.GetValueOrDefault("at", "").Split(',').Where(IsHomeAddress).Take(4));
+        return true;
+    }
+
+    private static bool IsHomeAddress(string address)
+    {
+        if (!IPEndPoint.TryParse(address, out var ep) || ep.AddressFamily != AddressFamily.InterNetwork) return false;
+        var b = ep.Address.GetAddressBytes();
+        return b[0] == 10 || (b[0] == 172 && b[1] is >= 16 and <= 31) || (b[0] == 192 && b[1] == 168)
+               || (b[0] == 169 && b[1] == 254) || (b[0] == 100 && b[1] is >= 64 and <= 127);
+    }
+
     internal static byte[] MasterKey(string code) =>
         Rfc2898DeriveBytes.Pbkdf2(Encoding.ASCII.GetBytes(NormalizeCode(code)), "AudioMark.Cloud.v1"u8.ToArray(), 200_000, HashAlgorithmName.SHA256, 32);
 
@@ -314,7 +346,7 @@ public static class CloudClient
     /// Синхронизирует <paramref name="folder"/> с компьютером: докачивает новое и изменённое, убирает удалённое.
     /// Папка целиком принадлежит синхронизации — ничего своего пользователь в ней не держит.
     /// </summary>
-    /// <param name="address">Известный адрес компьютера; если по нему никого нет, компьютер ищется в сети.</param>
+    /// <param name="address">Известный адрес компьютера (или несколько через запятую); если там никого нет, компьютер ищется в сети.</param>
     public static async Task<CloudSyncResult> SyncAsync(string code, string? address, string folder, IProgress<string>? progress,
         CancellationToken ct, int port = Cloud.Port)
     {
@@ -335,11 +367,12 @@ public static class CloudClient
             catch (CloudCodeException) { wrongCode = true; return null; }
         }
 
-        if (Parse(address, port) is { } known && await Try(known).ConfigureAwait(false) is { } direct) return direct;
+        foreach (var one in (address ?? "").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries))
+            if (Parse(one, port) is { } known && await Try(known).ConfigureAwait(false) is { } direct) return direct;
         foreach (var ep in await DiscoverAsync(port, TimeSpan.FromSeconds(3), ct).ConfigureAwait(false))
             if (await Try(ep).ConfigureAwait(false) is { } result) return result;
         if (wrongCode) throw new CloudCodeException();
-        throw new IOException("Компьютер не найден. Проверьте: на компьютере открыт плеер AudioMark и включено облако, оба устройства в одной сети Wi‑Fi.");
+        throw new IOException("Компьютер не найден. Проверьте: на компьютере открыт плеер AudioMark и включено облако; телефон в той же сети Wi‑Fi; VPN выключен или пускает в локальную сеть.");
     }
 
     private static async Task<CloudSyncResult> SyncOverAsync(TcpClient tcp, IPEndPoint ep, byte[] master, string folder,

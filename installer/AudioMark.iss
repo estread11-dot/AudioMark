@@ -1,13 +1,14 @@
-﻿; Установщик AudioMark (Inno Setup 6). Сборка: build.ps1
+﻿; Установщик редактора AudioMark (Inno Setup 6). Сборка: build.ps1
+; Плеер ставится отдельно (AudioMarkPlayer.iss): каждый качает только то, что ему нужно.
 #ifndef AppVersion
-  #define AppVersion "1.6.0"
+  #define AppVersion "1.7.0"
 #endif
 
 [Setup]
 AppId={{8C2F4E1A-5B7D-4A9E-9C31-7E2D6F0A41B5}
 AppName=AudioMark
 AppVersion={#AppVersion}
-AppVerName=AudioMark {#AppVersion}
+AppVerName=AudioMark — редактор {#AppVersion}
 AppPublisher=AudioMark
 DefaultDirName={autopf}\AudioMark
 DefaultGroupName=AudioMark
@@ -22,7 +23,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
 OutputDir=..\dist
 #ifndef OutName
-  #define OutName "Setup"
+  #define OutName "AudioMarkEditor-Setup"
 #endif
 OutputBaseFilename={#OutName}
 SetupIconFile=..\assets\icon\AudioMark.ico
@@ -37,7 +38,7 @@ LZMADictionarySize=524288
 LZMANumFastBytes=273
 ChangesAssociations=yes
 VersionInfoVersion={#AppVersion}.0
-VersionInfoDescription=Установка AudioMark
+VersionInfoDescription=Установка AudioMark — редактор
 
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
@@ -49,6 +50,11 @@ Name: "assoc"; Description: "Открывать проекты AudioMark (.ampro
 
 [Files]
 Source: "..\build\publish\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "..\assets\icon\amtrack.ico"; DestDir: "{app}"; Flags: ignoreversion
+
+[InstallDelete]
+; до 1.7.0 плеер шёл вместе с редактором: при обновлении прежняя копия убирается
+Type: filesandordirs; Name: "{app}\player"
 
 [Icons]
 Name: "{autoprograms}\AudioMark"; Filename: "{app}\AudioMark.exe"; Tasks: startmenuicon
@@ -59,10 +65,10 @@ Root: HKA; Subkey: "Software\Classes\.amproj"; ValueType: string; ValueData: "Au
 Root: HKA; Subkey: "Software\Classes\AudioMark.Project"; ValueType: string; ValueData: "Проект AudioMark"; Flags: uninsdeletekey; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\AudioMark.Project\DefaultIcon"; ValueType: string; ValueData: "{app}\AudioMark.exe,0"; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\AudioMark.Project\shell\open\command"; ValueType: string; ValueData: """{app}\AudioMark.exe"" ""%1"""; Tasks: assoc
-; Значок файлов .amtrack. Открытие двойным щелчком включается в настройках плеера.
+; Значок файлов .amtrack, которые создаёт редактор. Открытие двойным щелчком включается в настройках плеера.
 Root: HKA; Subkey: "Software\Classes\.amtrack"; ValueType: string; ValueData: "AudioMark.Track"; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Classes\AudioMark.Track"; ValueType: string; ValueData: "Отрезок AudioMark"; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Classes\AudioMark.Track\DefaultIcon"; ValueType: string; ValueData: "{app}\player\amtrack.ico"
+Root: HKA; Subkey: "Software\Classes\AudioMark.Track\DefaultIcon"; ValueType: string; ValueData: "{app}\amtrack.ico"
 
 [Run]
 Filename: "{app}\AudioMark.exe"; Description: "Запустить AudioMark"; Flags: nowait postinstall skipifsilent
@@ -80,11 +86,24 @@ begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
 end;
 
+// Если двойной щелчок по .amtrack вёл в копию плеера из прежней папки редактора, запись убирается:
+// отдельный плеер при запуске пропишет себя сам.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Command: String;
+begin
+  if (CurStep = ssPostInstall)
+    and RegQueryStringValue(HKCU, 'Software\Classes\AudioMark.Track\shell\open\command', '', Command)
+    and (Pos(Lowercase(ExpandConstant('{app}\player\')), Lowercase(Command)) > 0) then
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\AudioMark.Track\shell');
+end;
+
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if CurPageID = wpFinished then
     WizardForm.FinishedLabel.Caption :=
       'AudioMark установлен в папку:' + #13#10 + ExpandConstant('{app}') + #13#10#13#10 +
       'Инструкция на русском языке: ' + ExpandConstant('{app}') + '\docs\Инструкция.html' + #13#10#13#10 +
+      'Плеер для прослушивания отрезков ставится отдельно: AudioMarkPlayer-Setup.exe на той же странице загрузки.' + #13#10#13#10 +
       'При удалении программы ваши лекции, проекты и экспортированные файлы не затрагиваются.';
 end;

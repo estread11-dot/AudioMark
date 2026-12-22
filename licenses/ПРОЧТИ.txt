@@ -27,4 +27,7 @@
 
 8. Установщик создан с помощью Inno Setup (https://jrsoftware.org/isinfo.php).
 
+9. ZXing.Net (QR-код для подключения телефона: рисует плеер для Windows, читает приложение для Android) —
+   лицензия Apache 2.0 (ZXing.Net-LICENSE.txt), https://github.com/micjahn/ZXing.Net
+
 Установщик и программа не имеют цифровой подписи.
