@@ -378,7 +378,7 @@ public sealed class AboutDialog : ThemedWindow
         Line("Мультимедиа", "FFmpeg и ffprobe (декодирование, кодирование AAC/MP3/FLAC/WAV, эффекты)");
         Line("Воспроизведение", "NAudio (WinMM)");
         Line("Импорт по ссылке", "yt-dlp (внешний инструмент, используется только по запросу); вход в аккаунт — Microsoft Edge WebView2");
-        Line("Распознавание речи", "sherpa-onnx с моделями NVIDIA Parakeet v3 и GigaAM v3 (локально, на видеокарте NVIDIA)");
+        Line("Распознавание речи", "sherpa-onnx с моделями NVIDIA Parakeet v3 и GigaAM v4 (локально, на видеокарте NVIDIA)");
         Line("Разметка вопросов", "локальные модели через Ollama или LM Studio");
         Line("Отрисовка", "WPF/Direct3D с аппаратным ускорением; волна — из кеша пиков с уровнями детализации");
         Line("Обновления", App.IsInstalled ? (App.Settings.AutoUpdate ? "автоматически с GitHub (выключается в меню «Справка»)" : "автоматическая проверка выключена") : "эта копия запущена из папки сборки и не обновляется");

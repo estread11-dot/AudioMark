@@ -4,6 +4,7 @@ using Android.Content.PM;
 using Android.Media;
 using Android.Media.Session;
 using Android.OS;
+using Android.Widget;
 using AudioMark.Core;
 
 namespace AudioMark.Mobile;
@@ -29,6 +30,9 @@ public static class Player
     private static Context? _app;
     private static bool _playWhenReady;
     private static int _generation;
+    private static bool _opening, _resumePending;
+    private static Handler? _ui;
+    private static Java.Lang.Runnable? _saver;
 
     public static int PositionMs
     {
@@ -56,9 +60,12 @@ public static class Player
         Index = index;
         Error = null;
         _playWhenReady = play;
+        _opening = true;
         int gen = ++_generation;
         var track = Queue[index];
         var app = _app;
+        int resumeAt = Prefs.Resume(app) ? Prefs.Position(app, track.Key) : 0; // где остановились в прошлый раз
+        Prefs.SetLastTrack(app, track.Key);
         Changed?.Invoke();
         Task.Run(() =>
         {
@@ -87,7 +94,22 @@ public static class Player
                         {
                             if (gen != _generation) return;
                             Prepared = true;
+                            // почти дослушанный отрезок начинается сначала
+                            if (resumeAt > 1000 && resumeAt < mp.Duration - 3000)
+                            {
+                                _resumePending = true;
+                                mp.SeekTo(resumeAt);
+                                var at = TimeSpan.FromMilliseconds(resumeAt);
+                                Toast.MakeText(app, "Продолжаю с " + at.ToString(at.TotalHours >= 1 ? @"h\:mm\:ss" : @"mm\:ss"), ToastLength.Short)!.Show();
+                            }
                             if (_playWhenReady) Play(app); else Changed?.Invoke();
+                        };
+                        mp.SeekComplete += (_, _) =>
+                        {
+                            if (gen != _generation) return;
+                            _resumePending = false;
+                            SavePosition();
+                            Changed?.Invoke();
                         };
                         mp.Completion += (_, _) =>
                         {
@@ -103,6 +125,7 @@ public static class Player
                             e.Handled = true;
                         };
                         _mp = mp;
+                        _opening = false;
                         mp.PrepareAsync();
                     }
                     catch (Exception ex) { Fail("Не удалось открыть звук: " + ex.Message); }
@@ -125,7 +148,12 @@ public static class Player
     public static void Play(Context ctx)
     {
         if (Current is null) return;
-        if (!Prepared || _mp is null) { _playWhenReady = true; return; }
+        if (!Prepared || _mp is null)
+        {
+            _playWhenReady = true;
+            if (_mp is null && !_opening) Open(ctx, Index, true); // проигрыватель был закрыт — открываем заново
+            return;
+        }
         try
         {
             _mp.Start();
@@ -135,7 +163,30 @@ public static class Player
         }
         catch (Java.Lang.IllegalStateException) { Playing = false; }
         PlaybackService.Ensure(ctx);
+        StartSaving();
         Changed?.Invoke();
+    }
+
+    /// <summary>Запоминает место в открытом отрезке; в самом начале и в самом конце — «слушать сначала».</summary>
+    private static void SavePosition()
+    {
+        if (_app is null || _resumePending || !Prepared || Current is not { } t) return;
+        int pos = PositionMs, dur = DurationMs;
+        if (dur > 0) Prefs.SetPosition(_app, t.Key, pos > 1000 && pos < dur - 3000 ? pos : 0);
+    }
+
+    /// <summary>Пока играет, место запоминается раз в несколько секунд — на случай, если телефон закроет приложение.</summary>
+    private static void StartSaving()
+    {
+        _ui ??= new Handler(Looper.MainLooper!);
+        _saver ??= new Java.Lang.Runnable(() =>
+        {
+            if (!Playing) return;
+            SavePosition();
+            _ui!.PostDelayed(_saver!, 5000);
+        });
+        _ui.RemoveCallbacks(_saver);
+        _ui.PostDelayed(_saver, 5000);
     }
 
     public static void Pause()
@@ -143,6 +194,7 @@ public static class Player
         _playWhenReady = false;
         try { if (_mp is not null && Prepared && _mp.IsPlaying) _mp.Pause(); } catch (Java.Lang.IllegalStateException) { }
         Playing = false;
+        SavePosition();
         Changed?.Invoke();
     }
 
@@ -169,7 +221,9 @@ public static class Player
 
     public static void Release()
     {
+        SavePosition();
         _generation++;
+        _opening = _resumePending = false;
         Prepared = false;
         Playing = false;
         var mp = _mp;

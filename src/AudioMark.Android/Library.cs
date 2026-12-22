@@ -44,6 +44,31 @@ public static class Prefs
     public static bool AutoNext(Context c) => P(c).GetBoolean("autoNext", false);
     public static void SetAutoNext(Context c, bool v) => P(c).Edit()!.PutBoolean("autoNext", v)!.Apply();
 
+    public static string CloudCode(Context c) => P(c).GetString("cloudCode", "") ?? "";
+    public static void SetCloudCode(Context c, string v) => P(c).Edit()!.PutString("cloudCode", v)!.Apply();
+    public static string CloudAddress(Context c) => P(c).GetString("cloudAddress", "") ?? "";
+    public static void SetCloudAddress(Context c, string v) => P(c).Edit()!.PutString("cloudAddress", v)!.Apply();
+    public static bool CloudAuto(Context c) => P(c).GetBoolean("cloudAuto", true);
+    public static void SetCloudAuto(Context c, bool v) => P(c).Edit()!.PutBoolean("cloudAuto", v)!.Apply();
+
+    /// <summary>Продолжать с того же места, где остановились.</summary>
+    public static bool Resume(Context c) => P(c).GetBoolean("resume", true);
+    public static void SetResume(Context c, bool v) => P(c).Edit()!.PutBoolean("resume", v)!.Apply();
+    public static string LastTrack(Context c) => P(c).GetString("lastTrack", "") ?? "";
+    public static void SetLastTrack(Context c, string key) => P(c).Edit()!.PutString("lastTrack", key)!.Apply();
+
+    private static ISharedPreferences Places(Context c) => c.GetSharedPreferences("audiomark-places", FileCreationMode.Private)!;
+
+    /// <summary>Место остановки в отрезке, мс; 0 — слушать сначала.</summary>
+    public static int Position(Context c, string key) => Places(c).GetInt(key, 0);
+
+    public static void SetPosition(Context c, string key, int ms)
+    {
+        var edit = Places(c).Edit()!;
+        if (ms > 0) edit.PutInt(key, ms); else edit.Remove(key);
+        edit.Apply();
+    }
+
     public static List<AUri> Folders(Context c) =>
         (P(c).GetString("folders", "") ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(s => AUri.Parse(s)!).ToList();
 

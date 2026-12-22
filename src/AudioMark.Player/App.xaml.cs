@@ -2,6 +2,7 @@ using System.IO;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Threading;
+using AudioMark.Core;
 
 namespace AudioMark.App;
 
@@ -59,9 +60,17 @@ public partial class App : Application
             Shutdown();
             return;
         }
+        // файл .amtrack от Windows (двойной щелчок или «Открыть с помощью»)
+        string? file = e.Args.FirstOrDefault(a => TrackPackage.IsPackage(a) && File.Exists(a));
+        if (file is not null) file = Path.GetFullPath(file);
+        var instance = new SingleInstance(Settings.Transient ? ".test" : "");
+        if (file is not null && !instance.IsFirst && instance.Send(file)) { Shutdown(); return; }
         var w = new PlayerWindow();
         MainWindow = w;
         w.Show();
+        if (file is not null) w.OpenFile(file);
+        if (instance.IsFirst) instance.Listen(path => Dispatcher.BeginInvoke(() => w.OpenFile(path)));
+        if (!Settings.Transient) TrackFileType.Apply(Settings.OpenTrackFiles); // значок файлов .amtrack
         int shot = Array.IndexOf(e.Args, "--shot");
         if (shot >= 0 && shot + 1 < e.Args.Length) w.RunDevShot(e.Args[shot + 1]);
     }
@@ -87,6 +96,11 @@ public sealed class PlayerSettings
     public string TtsVoice { get; set; } = "";
     public double Width { get; set; } = 1280;
     public double Height { get; set; } = 820;
+    /// <summary>Раздавать отрезки на телефон и планшет («облако» по домашней сети) и код подключения.</summary>
+    public bool CloudEnabled { get; set; }
+    public string CloudCode { get; set; } = "";
+    /// <summary>Открывать ли файлы .amtrack двойным щелчком (значок у них есть всегда).</summary>
+    public bool OpenTrackFiles { get; set; }
 
     /// <summary>Настройки заданы для одного запуска и на диск не записываются.</summary>
     [System.Text.Json.Serialization.JsonIgnore]

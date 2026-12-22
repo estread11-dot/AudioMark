@@ -8,5 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\AudioMark.Core\AudioMark.Core.csproj" />
+    <Compile Include="..\..\src\AudioMark.Player\TrackFileType.cs" Link="TrackFileType.cs" />
   </ItemGroup>
 </Project>

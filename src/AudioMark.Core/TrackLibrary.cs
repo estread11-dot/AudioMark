@@ -39,6 +39,8 @@ public sealed class TrackItem
     public double DurationSec { get; set; }
     /// <summary>Путь к звуковому файлу; для пакета — путь к ZIP, а имя файла внутри — в <see cref="ZipEntry"/>.</summary>
     public string AudioPath { get; set; } = "";
+    /// <summary>Все файлы отрезка на диске (пакет или звук с текстом) — их забирает синхронизация.</summary>
+    public List<string> Files { get; set; } = new();
     public string? ZipEntry { get; set; }
     public string? YoutubeUrl { get; set; }
     /// <summary>Секунда оригинального ролика, с которой начинается отрезок; null — неизвестно или отрезок составной.</summary>
@@ -87,7 +89,7 @@ public static partial class TrackLibrary
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var zip in files.Where(f => TrackPackage.IsPackage(f) || Path.GetExtension(f).Equals(".zip", StringComparison.OrdinalIgnoreCase)))
         {
-            if (TryReadPackage(zip) is { } t) { result.Add(t); seen.Add(Path.GetFileNameWithoutExtension(zip)); }
+            if (TryReadPackage(zip) is { } t) { t.Files = [zip]; result.Add(t); seen.Add(Path.GetFileNameWithoutExtension(zip)); }
         }
         foreach (var audio in files.Where(f => AudioExt.Contains(Path.GetExtension(f).ToLowerInvariant())))
         {
@@ -105,6 +107,7 @@ public static partial class TrackLibrary
                 try { item.Cues = SubtitleParser.ParseFile(sub).Select(c => new TrackCue(c.Start, c.End, c.Text, c.Words?.Select(w => new TrackWord(w.Time, w.Text)).ToList())).ToList(); }
                 catch (IOException) { /* без таймкодов текст всё равно показывается */ }
             }
+            item.Files = sub is null ? [audio, txt] : [audio, txt, sub];
             result.Add(item);
             seen.Add(stem);
         }

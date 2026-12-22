@@ -14,7 +14,7 @@
     <RootNamespace>AudioMark.App</RootNamespace>
     <ApplicationIcon>..\..\assets\icon\AudioMark.ico</ApplicationIcon>
     <ApplicationManifest>..\AudioMark.App\app.manifest</ApplicationManifest>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <Product>AudioMark Плеер</Product>
     <SatelliteResourceLanguages>ru</SatelliteResourceLanguages>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
@@ -24,6 +24,8 @@
     <Page Include="..\AudioMark.App\Themes\*.xaml" Link="Themes\%(Filename)%(Extension)" />
     <Compile Include="..\AudioMark.App\Ui.cs" Link="Ui.cs" />
     <Resource Include="..\..\assets\icon\AudioMark.ico" Link="AudioMark.ico" />
+    <!-- значок файлов .amtrack в Проводнике: лежит рядом с программой -->
+    <None Include="..\..\assets\icon\amtrack.ico" Link="amtrack.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="NAudio.WinMM" Version="2.2.1" />

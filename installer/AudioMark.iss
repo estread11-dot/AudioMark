@@ -1,6 +1,6 @@
 ﻿; Установщик AudioMark (Inno Setup 6). Сборка: build.ps1
 #ifndef AppVersion
-  #define AppVersion "1.5.0"
+  #define AppVersion "1.6.0"
 #endif
 
 [Setup]
@@ -59,6 +59,10 @@ Root: HKA; Subkey: "Software\Classes\.amproj"; ValueType: string; ValueData: "Au
 Root: HKA; Subkey: "Software\Classes\AudioMark.Project"; ValueType: string; ValueData: "Проект AudioMark"; Flags: uninsdeletekey; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\AudioMark.Project\DefaultIcon"; ValueType: string; ValueData: "{app}\AudioMark.exe,0"; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\AudioMark.Project\shell\open\command"; ValueType: string; ValueData: """{app}\AudioMark.exe"" ""%1"""; Tasks: assoc
+; Значок файлов .amtrack. Открытие двойным щелчком включается в настройках плеера.
+Root: HKA; Subkey: "Software\Classes\.amtrack"; ValueType: string; ValueData: "AudioMark.Track"; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\AudioMark.Track"; ValueType: string; ValueData: "Отрезок AudioMark"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\AudioMark.Track\DefaultIcon"; ValueType: string; ValueData: "{app}\player\amtrack.ico"
 
 [Run]
 Filename: "{app}\AudioMark.exe"; Description: "Запустить AudioMark"; Flags: nowait postinstall skipifsilent

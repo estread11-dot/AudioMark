@@ -32,6 +32,10 @@ public sealed class PlayerWindow : ThemedWindow
     private bool TtsMode => App.Settings.TtsVoice.Length > 0 && _words.Count > 0;
     // естественный голос (Piper): фразы синтезируются на лету
     private readonly NeuralSpeaker _neural = new();
+    // «облако»: раздача отрезков телефону и планшету, пока плеер открыт
+    private readonly CloudHost _cloud = new();
+    private readonly List<string> _opened = new(); // файлы, открытые двойным щелчком не из папок библиотеки
+    private string? _pendingOpen;
     private NeuralVoiceInfo? NeuralVoice => NeuralVoiceInfo.Find(App.Settings.TtsVoice) is { Installed: true } v ? v : null;
     private bool NeuralMode => TtsMode && NeuralVoice is not null;
     private readonly List<(double Time, System.Windows.Documents.Run Run)> _words = new();
@@ -95,6 +99,20 @@ public sealed class PlayerWindow : ThemedWindow
         theme.SelectionChanged += (_, _) => { App.ApplyTheme((string)((ComboBoxItem)theme.SelectedItem).Tag); App.Settings.Save(); RebuildText(); };
         bottom.Children.Add(theme);
         ld.Children.Add(bottom.Dock(Dock.Bottom));
+        var cloudBtn = Ui.Button("Облако", () => new CloudDialog(this, _cloud).ShowDialog(), false, "cloud");
+        cloudBtn.Margin = new Thickness(0, 10, 6, 0);
+        cloudBtn.ToolTip = "Отрезки на телефоне и планшете: синхронизация по домашнему Wi‑Fi";
+        void CloudState() => ((TextBlock)((StackPanel)cloudBtn.Content).Children[1]).Text =
+            _cloud.Running ? "Облако для телефона: включено" : "Облако для телефона: выключено";
+        _cloud.Changed += CloudState;
+        CloudState();
+        var settingsBtn = new Button { Content = Icons.Make("gear", 17), ToolTip = "Настройки", Width = 40, Padding = new Thickness(0), Margin = new Thickness(6, 0, 0, 0) };
+        settingsBtn.Click += (_, _) => new SettingsDialog(this).ShowDialog();
+        var cloudRow = new DockPanel { Margin = cloudBtn.Margin };
+        cloudBtn.Margin = new Thickness(0);
+        cloudRow.Children.Add(settingsBtn.Dock(Dock.Right));
+        cloudRow.Children.Add(cloudBtn);
+        ld.Children.Add(cloudRow.Dock(Dock.Bottom));
         _hint.Margin = new Thickness(4, 8, 10, 0);
         _hint.Visibility = Visibility.Collapsed;
         ld.Children.Add(_hint.Dock(Dock.Top));
@@ -303,6 +321,7 @@ public sealed class PlayerWindow : ThemedWindow
             StopTts();
             _tts?.Dispose();
             _neural.Dispose();
+            _cloud.Dispose();
             SileroEngine.Shutdown();
             _mp.Close();
             // расшифрованный звук защищённых отрезков не должен оставаться на диске после закрытия плеера
@@ -311,7 +330,11 @@ public sealed class PlayerWindow : ThemedWindow
             if (WindowState == WindowState.Normal) { App.Settings.Width = Width; App.Settings.Height = Height; }
             App.Settings.Save();
         };
-        Loaded += (_, _) => _ = RescanAsync();
+        Loaded += (_, _) =>
+        {
+            _ = RescanAsync();
+            if (!App.Settings.Transient) _cloud.Apply(); // служебный запуск не открывает сеть
+        };
     }
 
     // ---------- библиотека ----------
@@ -324,11 +347,57 @@ public sealed class PlayerWindow : ThemedWindow
         try
         {
             var folders = App.Settings.Folders.ToList();
-            _all = await Task.Run(() => TrackLibrary.Scan(folders));
+            var opened = _opened.ToList();
+            _all = await Task.Run(() => WithOpened(TrackLibrary.Scan(folders), opened));
         }
         catch (Exception ex) { SetStatus("Не удалось прочитать папки: " + ex.Message); }
         finally { _scanning = false; }
         FillList();
+        if (_pendingOpen is { } pending) { _pendingOpen = null; ShowFile(pending); }
+    }
+
+    private static bool SamePath(string a, string b) => string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Добавляет к найденным отрезки, открытые не из папок библиотеки.</summary>
+    private static List<TrackItem> WithOpened(List<TrackItem> found, IEnumerable<string> opened)
+    {
+        foreach (var path in opened)
+            if (!found.Any(t => SamePath(t.AudioPath, path)) && TrackLibrary.TryReadPackage(path) is { } item)
+            {
+                item.Files = [path];
+                found.Insert(0, item);
+            }
+        return found;
+    }
+
+    /// <summary>Открывает файл .amtrack, переданный Windows, и выходит на передний план.</summary>
+    public void OpenFile(string path)
+    {
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        if (!IsLoaded || _scanning) _pendingOpen = path; // откроется после поиска отрезков
+        else ShowFile(path);
+    }
+
+    private void ShowFile(string path)
+    {
+        var item = _all.FirstOrDefault(t => SamePath(t.AudioPath, path));
+        if (item is null)
+        {
+            if (TrackLibrary.TryReadPackage(path) is not { } read) { SetStatus("Не удалось открыть файл: это не отрезок AudioMark или он повреждён."); return; }
+            item = read;
+            item.Files = [path];
+            _opened.Add(path);
+            _all.Insert(0, item);
+        }
+        _search.Text = ""; // отрезок должен быть виден в списке
+        if (ReferenceEquals(item, _cur)) { if (!_playing) TogglePlay(); return; }
+        FillList();
+        if (_list.Items.OfType<ListBoxItem>().FirstOrDefault(i => ReferenceEquals(i.Tag, item)) is { } row)
+        {
+            _list.SelectedItem = row; // выбор в списке запускает воспроизведение
+            _list.ScrollIntoView(row);
+        }
     }
 
     private void FillList()
@@ -646,21 +715,13 @@ public sealed class PlayerWindow : ThemedWindow
         double size = 17;
         if (_cur.HasTimings)
         {
-            // Сплошной текст: каждое слово — отдельный фрагмент со своим временем. Звучащее слово подсвечивается,
-            // щелчок по слову перематывает к нему. Абзац начинается после заметной паузы.
-            TextBlock NewParagraph()
+            // Каждое слово — отдельный фрагмент со своим временем: звучащее подсвечивается, щелчок по нему перематывает.
+            // Каждое предложение начинается с новой строки, после долгой паузы — с пустым промежутком.
+            foreach (var line in Sentences.Lines(_cur.Cues))
             {
-                var p = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = size, LineHeight = size * 1.6, Margin = new Thickness(9, 0, 9, 12) };
-                _text.Children.Add(p);
-                return p;
-            }
-            var para = NewParagraph();
-            double prevEnd = _cur.Cues[0].Start;
-            int inPara = 0;
-            foreach (var cue in _cur.Cues)
-            {
-                if (inPara > 0 && (cue.Start - prevEnd > 1.5 || inPara > 90)) { para = NewParagraph(); inPara = 0; }
-                foreach (var w in cue.WordsOrEstimate())
+                var para = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = size, LineHeight = size * 1.6, Margin = new Thickness(9, line.AfterPause ? 12 : 0, 9, 4) };
+                _text.Children.Add(para);
+                foreach (var w in line.Words)
                 {
                     double t = w.Time;
                     var run = new System.Windows.Documents.Run(w.Text) { Cursor = Cursors.Hand };
@@ -668,17 +729,15 @@ public sealed class PlayerWindow : ThemedWindow
                     para.Inlines.Add(run);
                     para.Inlines.Add(new System.Windows.Documents.Run(" "));
                     _words.Add((t, run));
-                    inPara++;
                 }
-                prevEnd = cue.End;
             }
             if (!_cur.HasWordTimings)
                 _text.Children.Add(Ui.Text("Слова появляются приблизительно: у этого отрезка известно время фраз, но не отдельных слов. Точное время слов дают расшифровка звука в AudioMark (F10) и автоматические субтитры YouTube; оно теряется у реплик, текст которых правили вручную.", 12, true).Margin(9, 4, 9, 4));
         }
         else
         {
-            foreach (var line in _cur.Lines)
-                _text.Children.Add(new TextBlock { Text = line, TextWrapping = TextWrapping.Wrap, FontSize = size, LineHeight = size * 1.5, Margin = new Thickness(9, 4, 9, 4) });
+            foreach (var line in Sentences.Split(string.Join(" ", _cur.Lines)))
+                _text.Children.Add(new TextBlock { Text = line, TextWrapping = TextWrapping.Wrap, FontSize = size, LineHeight = size * 1.5, Margin = new Thickness(9, 2, 9, 4) });
             if (_cur.Lines.Count == 0) _text.Children.Add(Ui.Text("У этого отрезка нет текста.", 14, true).Margin(9, 4, 9, 4));
             else _text.Children.Add(Ui.Text("Подсветки звучащих слов нет: рядом со звуком не найден файл субтитров. При экспорте из AudioMark отметьте VTT или ZIP-пакет.", 12, true).Margin(9, 12, 9, 4));
         }
@@ -767,7 +826,7 @@ public sealed class PlayerWindow : ThemedWindow
             _mp.IsMuted = true;
             _ttsMuted = true;
             for (int i = 0; i < 100 && (_scanning || _all.Count == 0); i++) await Task.Delay(100);
-            if (_list.Items.Count > 0) _list.SelectedIndex = _list.Items.Count - 1;
+            if (_list.SelectedItem is null && _list.Items.Count > 0) _list.SelectedIndex = _list.Items.Count - 1;
             await Task.Delay(3500);
             var root = (FrameworkElement)Content;
             var dv = new DrawingVisual();

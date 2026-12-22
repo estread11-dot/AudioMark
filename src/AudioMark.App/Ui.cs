@@ -47,6 +47,8 @@ public static class Icons
         ["volume"] = ("M4,10 V14 H7 L12,18 V6 L7,10 Z M15,9 a4,4 0 0 1 0,6 M17.5,6.5 a7.5,7.5 0 0 1 0,11", false),
         ["close"] = ("M6,6 L18,18 M18,6 L6,18", false),
         ["info"] = ("M3,12 a9,9 0 1 0 18,0 a9,9 0 1 0 -18,0 M12,11 V17 M12,7.4 V7.6", false),
+        ["gear"] = ("M19.4,13 a7.6,7.6 0 0 0 0,-2 L21.4,9.4 19.4,6 17,7 a7.5,7.5 0 0 0 -1.7,-1 L15,3.5 H9 L8.7,6 A7.5,7.5 0 0 0 7,7 L4.6,6 2.6,9.4 4.6,11 a7.6,7.6 0 0 0 0,2 L2.6,14.6 4.6,18 7,17 a7.5,7.5 0 0 0 1.7,1 L9,20.5 H15 L15.3,18 A7.5,7.5 0 0 0 17,17 L19.4,18 21.4,14.6 Z M9,12 a3,3 0 1 0 6,0 a3,3 0 1 0 -6,0", false),
+        ["cloud"] = ("M7,18.5 H17.5 a4,4 0 0 0 0.6,-7.96 a6,6 0 0 0 -11.6,-1.5 A4.75,4.75 0 0 0 7,18.5 Z", false),
     };
 
     public static FrameworkElement Make(string key, double size = 20)
@@ -158,7 +160,7 @@ public static class Ui
     }
 
     public static string Size(long bytes) =>
-        bytes >= 1048576 ? $"{bytes / 1048576.0:0.0} МБ" : $"{Math.Max(1, bytes / 1024)} КБ";
+        bytes >= 1L << 30 ? $"{bytes / 1073741824.0:0.0} ГБ" : bytes >= 1048576 ? $"{bytes / 1048576.0:0.0} МБ" : $"{Math.Max(1, bytes / 1024)} КБ";
 
     // ----- Тёмная рамка окна под цвет темы (Windows 11) -----
     [DllImport("dwmapi.dll")]

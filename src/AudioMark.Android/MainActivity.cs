@@ -30,7 +30,9 @@ public sealed class MainActivity : Activity
     private List<MobileTrack> _shown = new();
     private string _query = "";
     private bool _playerScreen;
-    private bool _scanning;
+    private bool _scanning, _scanAgain;
+    private static bool _restored; // последний отрезок восстанавливается один раз за запуск
+    private long _lastAutoSync = -60_000;
     private string _status = "";
     private readonly Handler _ui = new(Looper.MainLooper!);
     private Java.Lang.Runnable? _tick;
@@ -78,6 +80,72 @@ public sealed class MainActivity : Activity
     {
         base.OnResume();
         StartTick();
+        // при возвращении в приложение — тихо забрать новое с компьютера (не чаще раза в минуту)
+        if (Prefs.CloudAuto(this) && Cloud.IsValidCode(Prefs.CloudCode(this)) && System.Environment.TickCount64 - _lastAutoSync > 60_000)
+        {
+            _lastAutoSync = System.Environment.TickCount64;
+            _ = SyncCloud(quiet: true);
+        }
+    }
+
+    private async Task SyncCloud(bool quiet)
+    {
+        var result = await PhoneCloud.SyncAsync(this);
+        if (result is { } r && r.Downloaded + r.Removed > 0)
+        {
+            Toast.MakeText(this, PhoneCloud.Status, ToastLength.Long)!.Show();
+            Rescan();
+        }
+        else if (!quiet && result is not null) Rescan();
+    }
+
+    private void ShowCloud()
+    {
+        var box = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        box.SetPadding(Dp(22), Dp(6), Dp(22), 0);
+        TextView Note(string text, float size = 13.5f)
+        {
+            var t = new TextView(this) { Text = text };
+            t.SetTextSize(ComplexUnitType.Sp, size);
+            box.AddView(t, Lp(Match, Wrap, 0, 0, Dp(8), 0, 0));
+            return t;
+        }
+        Note("Отрезки с компьютера по домашней сети Wi‑Fi. На компьютере откройте плеер AudioMark → «Облако», включите раздачу и введите сюда код.");
+        var code = new EditText(this) { Hint = "Код: XXXX-XXXX-XXXX", Text = Prefs.CloudCode(this), InputType = InputTypes.ClassText | InputTypes.TextFlagCapCharacters | InputTypes.TextFlagNoSuggestions };
+        code.SetSingleLine(true);
+        box.AddView(code, Lp(Match, Wrap));
+        var address = new EditText(this) { Hint = "Адрес компьютера (найдётся сам)", Text = Prefs.CloudAddress(this), InputType = InputTypes.ClassText | InputTypes.TextVariationUri };
+        address.SetSingleLine(true);
+        box.AddView(address, Lp(Match, Wrap));
+        var auto = new CheckBox(this) { Text = "Проверять новое при открытии приложения", Checked = Prefs.CloudAuto(this) };
+        box.AddView(auto, Lp(Match, Wrap));
+        var status = Note(PhoneCloud.Status, 14);
+
+        var dialog = new AlertDialog.Builder(this).SetTitle("Облако AudioMark")!.SetView(box)!
+            .SetPositiveButton("Синхронизировать", (_, _) => { })!.SetNegativeButton("Закрыть", (_, _) => { })!.Create()!;
+        void Save()
+        {
+            Prefs.SetCloudCode(this, code.Text?.Trim().ToUpperInvariant() ?? "");
+            Prefs.SetCloudAddress(this, address.Text?.Trim() ?? "");
+            Prefs.SetCloudAuto(this, auto.Checked);
+        }
+        void Update()
+        {
+            status.Text = PhoneCloud.Status;
+            if (dialog.GetButton((int)DialogButtonType.Positive) is { } b) b.Enabled = !PhoneCloud.Busy;
+        }
+        PhoneCloud.Changed += Update;
+        dialog.DismissEvent += (_, _) => { PhoneCloud.Changed -= Update; Save(); };
+        dialog.Show();
+        // кнопка не закрывает окно: ход синхронизации виден здесь же
+        dialog.GetButton((int)DialogButtonType.Positive)!.Click += (_, _) =>
+        {
+            Save();
+            if (!Cloud.IsValidCode(Prefs.CloudCode(this))) { status.Text = "Введите код из 12 знаков — он показан на компьютере в окне «Облако»."; return; }
+            _lastAutoSync = System.Environment.TickCount64;
+            _ = SyncCloud(quiet: false);
+        };
+        Update();
     }
 
     protected override void OnPause()
@@ -98,7 +166,7 @@ public sealed class MainActivity : Activity
 
     private void Rescan()
     {
-        if (_scanning) return;
+        if (_scanning) { _scanAgain = true; return; } // файлы могли добавиться уже после начала поиска
         _scanning = true;
         _status = "Ищу отрезки…";
         if (!_playerScreen) Render();
@@ -111,7 +179,9 @@ public sealed class MainActivity : Activity
                 _all = found;
                 Player.SetQueue(found);
                 _status = skipped > 0 ? $"Не удалось прочитать файлов: {skipped}" : "";
+                RestoreLast();
                 if (!_playerScreen) Render();
+                if (_scanAgain) { _scanAgain = false; Rescan(); }
             });
         });
     }
@@ -147,6 +217,32 @@ public sealed class MainActivity : Activity
                         Rescan();
                     })!.SetNegativeButton("Отмена", (_, _) => { })!.Show();
             })!.Show();
+    }
+
+    private void ShowSettings()
+    {
+        var box = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        box.SetPadding(Dp(22), Dp(8), Dp(22), 0);
+        var resume = new CheckBox(this) { Text = "Продолжать с того же места", Checked = Prefs.Resume(this) };
+        resume.SetTextSize(ComplexUnitType.Sp, 16);
+        resume.CheckedChange += (_, e) => Prefs.SetResume(this, e.IsChecked);
+        box.AddView(resume, Lp(Match, Wrap));
+        var note = new TextView(this) { Text = "Отрезок откроется там, где вы остановились, а после запуска приложения — тот, что слушали последним." };
+        note.SetTextSize(ComplexUnitType.Sp, 13);
+        box.AddView(note, Lp(Match, Wrap, 0, Dp(32), 0, 0, Dp(4)));
+        new AlertDialog.Builder(this).SetTitle("Настройки")!.SetView(box)!
+            .SetNeutralButton("Оформление…", (_, _) => ChooseTheme())!
+            .SetPositiveButton("Готово", (_, _) => { })!.Show();
+    }
+
+    /// <summary>После запуска приложения открывает на паузе отрезок, который слушали последним.</summary>
+    private void RestoreLast()
+    {
+        if (_restored || Player.Queue.Count == 0) return;
+        _restored = true;
+        if (!Prefs.Resume(this) || Player.Current is not null) return;
+        int i = Player.Queue.FindIndex(t => t.Key == Prefs.LastTrack(this));
+        if (i >= 0) Player.Open(this, i, false);
     }
 
     private void ChooseTheme()
@@ -277,7 +373,7 @@ public sealed class MainActivity : Activity
             list.Adapter = new TrackAdapter(this, _shown);
             empty.Visibility = _shown.Count == 0 ? ViewStates.Visible : ViewStates.Gone;
             empty.Text = _scanning ? "Ищу отрезки…"
-                : Prefs.Folders(this).Count == 0 ? "Отрезков пока нет.\n\nНажмите «Папки» и выберите папку, в которую вы скопировали отрезки из AudioMark: файлы .amtrack либо звук вместе с текстовым файлом."
+                : _all.Count == 0 && Prefs.Folders(this).Count == 0 ? "Отрезков пока нет.\n\nНажмите «Облако», чтобы получить их с компьютера по Wi‑Fi, или «Папки», чтобы выбрать папку на телефоне: файлы .amtrack либо звук вместе с текстовым файлом."
                 : _all.Count == 0 ? "В выбранных папках отрезков не найдено.\n\nПлеер показывает файлы .amtrack и звуковые файлы, рядом с которыми лежит TXT с тем же именем."
                 : "По этому запросу ничего не найдено.";
         }
@@ -317,9 +413,17 @@ public sealed class MainActivity : Activity
         }
         var bar = new LinearLayout(this) { Orientation = Orientation.Horizontal };
         bar.SetPadding(pad, Dp(10), pad, Dp(12));
-        bar.AddView(Btn("Папки", ManageFolders), Lp(0, Wrap, 1, 0, 0, Dp(8), 0));
-        bar.AddView(Btn("Обновить", Rescan), Lp(0, Wrap, 1, 0, 0, Dp(8), 0));
-        bar.AddView(Btn("Тема", ChooseTheme), Lp(0, Wrap, 1));
+        void Add(string text, Action click, float weight, int gap)
+        {
+            var b = Btn(text, click, false, 13.5f);
+            b.SetPadding(Dp(4), Dp(10), Dp(4), Dp(10)); // четыре кнопки должны помещаться и на узком телефоне
+            b.SetSingleLine(true);
+            bar.AddView(b, Lp(0, Wrap, weight, 0, 0, gap, 0));
+        }
+        Add("Облако", ShowCloud, 1, Dp(6));
+        Add("Папки", ManageFolders, 0.9f, Dp(6));
+        Add("Обновить", Rescan, 1.15f, Dp(6));
+        Add("Настройки", ShowSettings, 1.25f, 0);
         root.AddView(bar);
     }
 
@@ -496,7 +600,7 @@ public sealed class MainActivity : Activity
         if (!item.HasTimings)
         {
             _wordStart = []; _wordTime = [];
-            _text!.Text = item.Lines.Count > 0 ? string.Join("\n\n", item.Lines) : "У этого отрезка нет текста.";
+            _text!.Text = item.Lines.Count > 0 ? string.Join("\n", Sentences.Split(string.Join(" ", item.Lines))) : "У этого отрезка нет текста.";
             _note!.Text = item.Lines.Count > 0 ? "Текст показан целиком: у отрезка нет времени фраз (рядом со звуком не было файла субтитров)." : "";
             _note.Visibility = _note.Text.Length > 0 ? ViewStates.Visible : ViewStates.Gone;
             return;
@@ -504,19 +608,16 @@ public sealed class MainActivity : Activity
         var sb = new System.Text.StringBuilder();
         var starts = new List<int>();
         var times = new List<double>();
-        double prevEnd = item.Cues[0].Start;
-        int inPara = 0;
-        foreach (var cue in item.Cues)
+        // каждое предложение начинается с новой строки, после долгой паузы — с пустой строкой
+        foreach (var line in Sentences.Lines(item.Cues))
         {
-            if (inPara > 0 && (cue.Start - prevEnd > 1.5 || inPara > 90)) { sb.Length--; sb.Append("\n\n"); inPara = 0; }
-            foreach (var w in cue.WordsOrEstimate())
+            if (sb.Length > 0) { sb.Length--; sb.Append(line.AfterPause ? "\n\n" : "\n"); }
+            foreach (var w in line.Words)
             {
                 starts.Add(sb.Length);
                 times.Add(w.Time);
                 sb.Append(w.Text.Trim()).Append(' ');
-                inPara++;
             }
-            prevEnd = cue.End;
         }
         _wordStart = starts.ToArray();
         _wordTime = times.ToArray();

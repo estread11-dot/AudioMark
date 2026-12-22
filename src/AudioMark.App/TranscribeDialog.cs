@@ -4,7 +4,7 @@ using AudioMark.Core;
 
 namespace AudioMark.App;
 
-/// <summary>Расшифровка звука локальной моделью (Parakeet v3 или GigaAM v3): выбор движка и запуск.</summary>
+/// <summary>Расшифровка звука локальной моделью (Parakeet v3 или GigaAM v4): выбор движка и запуск.</summary>
 public sealed class TranscribeDialog : ThemedWindow
 {
     public SpeechEngine? Engine { get; private set; }
@@ -21,12 +21,11 @@ public sealed class TranscribeDialog : ThemedWindow
         string saved = App.Settings.SpeechEngine ?? Transcriber.Engines[0].Key;
         foreach (var e in Transcriber.Engines)
         {
-            bool installed = Transcriber.IsInstalled(e);
-            var rb = new RadioButton { Content = e.Title + (installed ? "" : "  ·  не установлена"), IsEnabled = installed, IsChecked = installed && e.Key == saved, GroupName = "speech" };
+            var rb = new RadioButton { IsChecked = e.Key == saved, GroupName = "speech" };
             radios.Add((rb, e));
             body.Children.Add(rb);
         }
-        if (radios.All(r => r.Radio.IsChecked != true) && radios.FirstOrDefault(r => r.Radio.IsEnabled) is { Radio: not null } first) first.Radio.IsChecked = true;
+        if (radios.All(r => r.Radio.IsChecked != true)) radios[0].Radio.IsChecked = true;
 
         body.Children.Add(Ui.Text(
             $"Запись: {TimeFmt.Hms(doc.Pcm.Duration)}. Расшифровывается оригинальная запись целиком; текущие субтитры будут заменены (Ctrl+Z вернёт прежние), " +
@@ -41,19 +40,23 @@ public sealed class TranscribeDialog : ThemedWindow
             App.Settings.SpeechEngine = Engine.Key;
             Close();
         }, true);
+        Button setup = null!;
+        SpeechEngine Selected() => radios.First(r => r.Radio.IsChecked == true).Engine;
         void Refresh()
         {
-            var sel = radios.FirstOrDefault(r => r.Radio.IsChecked == true).Engine;
-            var missing = sel is null ? Transcriber.Missing(Transcriber.Engines[0]) : Transcriber.Missing(sel);
-            ok.IsEnabled = sel is not null && missing.Count == 0;
+            foreach (var (rb, e) in radios) rb.Content = e.Title + (Transcriber.IsInstalled(e) ? "" : "  ·  не скачана");
+            var missing = Transcriber.Missing(Selected());
+            ok.IsEnabled = missing.Count == 0;
+            setup.Visibility = missing.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             status.Text = missing.Count == 0
                 ? "Всё готово к распознаванию."
-                : "Не хватает: " + string.Join("; ", missing) + ". Расшифровке нужны видеокарта NVIDIA и компоненты распознавания (модель, библиотеки CUDA) в папке " +
-                  "%LOCALAPPDATA%\\AudioMark\\speech. В этой версии программа их сама не скачивает — функция экспериментальная. Остальные возможности работают без них.";
+                : "Не хватает: " + string.Join("; ", missing) + ". Программа скачает это сама: «Скачать компоненты…». Нужна видеокарта NVIDIA.";
             if (missing.Count > 0) status.SetResourceReference(TextBlock.ForegroundProperty, "Review");
+            else status.SetResourceReference(TextBlock.ForegroundProperty, "TextDim");
         }
+        setup = Ui.Button("Скачать компоненты…", () => { new SpeechSetupDialog(this, Selected()).ShowDialog(); Refresh(); });
         foreach (var (rb, _) in radios) rb.Checked += (_, _) => Refresh();
-        SetBody(body, ok, Ui.Button("Отмена", () => { Engine = null; Close(); }));
+        SetBody(body, setup, ok, Ui.Button("Отмена", () => { Engine = null; Close(); }));
         Refresh();
     }
 }

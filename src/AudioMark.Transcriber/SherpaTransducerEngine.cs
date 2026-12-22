@@ -16,9 +16,9 @@ internal sealed class SherpaTransducerEngine(
     public static SherpaTransducerEngine Parakeet(string folder) =>
         new(TextSource.Parakeet, "Parakeet (локально)", "parakeet-tdt-0.6b-v3 fp32", folder, "encoder.onnx", 128);
 
-    /// <summary>GigaAM v3 e2e_rnnt (с пунктуацией), энкодер int8 — другого варианта конвертации sherpa-onnx нет; 64 мел-полосы.</summary>
+    /// <summary>GigaAM v4 e2e_rnnt (с пунктуацией), энкодер int8 — другого варианта конвертации sherpa-onnx нет; 64 мел-полосы.</summary>
     public static SherpaTransducerEngine GigaAm(string folder) =>
-        new(TextSource.GigaAm, "GigaAM v3 (локально)", "gigaam-v3-e2e-rnnt int8", folder, "encoder.int8.onnx", 64);
+        new(TextSource.GigaAm, "GigaAM v4 (локально)", "gigaam-v4-e2e-rnnt int8", folder, "encoder.int8.onnx", 64);
 
     public TextSource Source => source;
     public string DisplayName => displayName;

@@ -196,7 +196,7 @@ public partial class MainWindow
         catch (Exception ex) { Dialogs.Error(this, "Загрузка субтитров", ex.Message); }
     }
 
-    /// <summary>Расшифровка звука локальной моделью (Parakeet v3 / GigaAM v3); результат заменяет субтитры (отменяется Ctrl+Z).</summary>
+    /// <summary>Расшифровка звука локальной моделью (Parakeet v3 / GigaAM v4); результат заменяет субтитры (отменяется Ctrl+Z).</summary>
     private async void TranscribeAudio()
     {
         if (_doc is null || _busy) return;
@@ -259,6 +259,7 @@ public partial class MainWindow
             return true;
         },
         RecognizeMissing = () => string.Join("; ", Transcriber.Missing(CurrentSpeechEngine())),
+        SetupSpeech = owner => new SpeechSetupDialog(owner, CurrentSpeechEngine()).ShowDialog(),
         Recognize = async (x, y, progress, ct) =>
         {
             if (_doc is null) return 0;

@@ -20,6 +20,8 @@ public sealed class PreviewHost
     public Func<long, long, IProgress<OpProgress>, CancellationToken, Task<int>>? Recognize { get; init; }
     /// <summary>Чего не хватает для распознавания (пустая строка — всё на месте).</summary>
     public Func<string>? RecognizeMissing { get; init; }
+    /// <summary>Открыть окно скачивания компонентов распознавания (аргумент — окно-владелец).</summary>
+    public Action<Window>? SetupSpeech { get; init; }
 }
 
 /// <summary>Волна одного отрезка с указателем воспроизведения.</summary>
@@ -144,12 +146,18 @@ public sealed class FragmentPreview : DockPanel
 
         // Распознавание речи только этого отрезка. Запускается само один раз — пока у отрезка нет текста со временем слов;
         // готовый текст хранится в проекте и при следующем открытии не пересчитывается.
-        Button? recognize = null;
+        Button? recognize = null, download = null;
         CancellationTokenSource? recCts = null;
         async Task RunRecognize()
         {
             if (host.Recognize is null || recCts is not null) return;
-            if (host.RecognizeMissing?.Invoke() is { Length: > 0 } missing) { head.Text = "Распознавание речи недоступно: " + missing; return; }
+            if (host.RecognizeMissing?.Invoke() is { Length: > 0 } missing)
+            {
+                head.Text = "Распознавание речи пока недоступно, не хватает: " + missing + ".";
+                if (download is not null) download.Visibility = Visibility.Visible;
+                return;
+            }
+            if (download is not null) download.Visibility = Visibility.Collapsed;
             host.Stop();
             recCts = new CancellationTokenSource();
             recognize!.IsEnabled = false;
@@ -171,6 +179,16 @@ public sealed class FragmentPreview : DockPanel
             recognize = Ui.Button("Распознать текст заново", () => _ = RunRecognize(), false);
             recognize.ToolTip = "Заново преобразовать речь этого отрезка в текст. Нынешний текст отрезка будет заменён (Ctrl+Z в главном окне вернёт его)";
             bar.Children.Add(recognize);
+            if (host.SetupSpeech is not null)
+            {
+                download = Ui.Button("Скачать компоненты…", () =>
+                {
+                    host.SetupSpeech(Window.GetWindow(this));
+                    _ = RunRecognize();
+                }, true);
+                download.Visibility = Visibility.Collapsed;
+                bar.Children.Add(download);
+            }
             Loaded += (_, _) =>
             {
                 var have = doc.State.CuesOverlapping(a, b).ToList();

@@ -82,9 +82,16 @@ if (rrArg >= 0)
 int asrArg = Array.IndexOf(args, "--asr");
 if (asrArg >= 0)
 {
-    // Проверка распознавания речи: --asr <звуковой файл> [parakeet|gigaam]
+    // Проверка распознавания речи: --asr <звуковой файл> [parakeet|gigaam [папка компонентов]]
     string rootA = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
     Transcriber.ExeOverride = Path.Combine(rootA, "build", "Debug", "transcriber", Transcriber.ExeName);
+    if (args.Length > asrArg + 3)
+    {
+        Transcriber.SpeechRoot = args[asrArg + 3];
+        using var httpA = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
+        var engA = Transcriber.Engines.First(e => e.Key == args[asrArg + 2]);
+        await SpeechSetup.InstallAsync([engA.Key == "gigaam" ? SpeechSetup.GigaAmModel : SpeechSetup.ParakeetModel], Transcriber.SpeechRoot, httpA, null, default);
+    }
     var eng = Transcriber.Engines.First(e => e.Key == (args.Length > asrArg + 2 ? args[asrArg + 2] : "parakeet"));
     Console.WriteLine($"Движок: {eng.Key}; не хватает: {(Transcriber.Missing(eng) is { Count: > 0 } ms ? string.Join("; ", ms) : "ничего")}");
     Console.WriteLine($"  модель: {Transcriber.ModelDir(eng)}\n  библиотеки: {Transcriber.RuntimeDir}\n  cuBLAS: {Transcriber.CublasDir}");
@@ -564,6 +571,108 @@ Section("7и. Время каждого слова: от субтитров и �
         "Плеер: без точного времени слова распределяются по длине фразы, с точным — берётся оно");
 }
 
+// ---------- 7к ----------
+Section("7к. Плееры: каждое предложение с новой строки");
+{
+    var got = Sentences.Split("Итак, первый вопрос. Пишет Андрей: стоит ли? Да, т. е. стоит. Так писал А. С. Пушкин в г. Москве! «Зачем?» — спросил он. Всё");
+    string[] want = ["Итак, первый вопрос.", "Пишет Андрей: стоит ли?", "Да, т. е. стоит.", "Так писал А. С. Пушкин в г. Москве!", "«Зачем?» — спросил он.", "Всё"];
+    Check(got.SequenceEqual(want), "Сокращения, инициалы и прямая речь не разрывают предложение", string.Join(" | ", got));
+    TrackCue Cue(double a, double b, string s) => new(a, b, s);
+    var lines = Sentences.Lines([Cue(0, 2, "Сегодня мы поговорим"), Cue(4.5, 6, "о памяти. Память бывает"), Cue(6, 7, "разной."), Cue(10, 11, "Вот пример.")]);
+    Check(lines.Count == 3 && string.Join(" ", lines[0].Words.Select(w => w.Text)) == "Сегодня мы поговорим о памяти." && lines[2].AfterPause && !lines[1].AfterPause,
+        "Пауза внутри предложения строку не рвёт, после долгой паузы между предложениями — промежуток", string.Join(" | ", lines.Select(l => string.Join(" ", l.Words.Select(w => w.Text)))));
+    var bare = Sentences.Lines([Cue(0, 2, "всем добрый вечер друзья"), Cue(4, 6, "сегодня вопросы слушателей")]);
+    Check(bare.Count == 2, "Без пунктуации (автосубтитры) строки делятся по паузам", bare.Count.ToString());
+}
+
+// ---------- 7л ----------
+Section("7л. Облако: телефон забирает отрезки с компьютера по зашифрованному соединению");
+{
+    string lib = Path.Combine(outDir, "Плеер"), phone = Path.Combine(outDir, "Телефон");
+    string[] folders = [Path.Combine(lib, "Аудио"), Path.Combine(lib, "Текст"), Path.Combine(lib, "Пакеты")];
+    string code = Cloud.NewCode();
+    Check(Cloud.IsValidCode(code) && Cloud.IsValidCode(code.ToLowerInvariant().Replace("-", " ")) && !Cloud.IsValidCode("ABC"), "Код из 12 знаков; регистр и дефисы не важны", code);
+    var journal = new List<string>();
+    using var server = new CloudServer(() => TrackLibrary.Scan(folders), code, port: 0);
+    server.Log += l => { lock (journal) journal.Add(l); };
+    server.Start();
+    string address = "127.0.0.1:" + server.Port;
+    Task<CloudSyncResult> Sync(string c) => CloudClient.SyncAsync(c, address, phone, null, default, server.Port);
+
+    var first = await Sync(code);
+    var mirrored = TrackLibrary.Scan([phone]);
+    Check(first.Total > 0 && first.Downloaded == first.Total && mirrored.Count == 3 && mirrored.All(t => t.HasTimings == TrackLibrary.Scan(folders).First(o => o.Title == t.Title).HasTimings),
+        "Первая синхронизация переносит все три отрезка с текстом и таймкодами", $"{first.Downloaded} из {first.Total}; отрезков {mirrored.Count}");
+    string pkg = Directory.GetFiles(phone, "*" + TrackPackage.Extension, SearchOption.AllDirectories).Single();
+    Check(File.ReadAllBytes(pkg).AsSpan().SequenceEqual(File.ReadAllBytes(Directory.GetFiles(Path.Combine(lib, "Пакеты"), "*" + TrackPackage.Extension).Single())),
+        "Защищённый .amtrack копируется байт в байт и остаётся зашифрованным");
+    var second = await Sync(code);
+    Check(second.Downloaded == 0 && second.Removed == 0, "Повторная синхронизация ничего не качает", $"{second.Downloaded}/{second.Removed}");
+
+    string textFile = Directory.GetFiles(Path.Combine(lib, "Текст"), "*.txt").First(f => TrackLibrary.ParseTxt(File.ReadAllText(f), "").Title == "Без таймкодов");
+    File.AppendAllText(textFile, "Дописанная строка.\n");
+    var changed = await Sync(code);
+    Check(changed.Downloaded == 1 && TrackLibrary.Scan([phone]).First(t => t.Title == "Без таймкодов").Lines.Contains("Дописанная строка."), "Исправленный текст докачивается один", changed.Downloaded.ToString());
+
+    string kept = File.ReadAllText(textFile);
+    File.Delete(textFile); // отрезок без текстового файла перестаёт быть отрезком — на телефоне он тоже исчезает
+    var removed = await Sync(code);
+    Check(removed.Removed >= 2 && TrackLibrary.Scan([phone]).Count == 2, "Удалённое на компьютере убирается с телефона", $"убрано {removed.Removed}");
+    File.WriteAllText(textFile, kept);
+
+    bool refused = false;
+    try { await Sync(Cloud.NewCode()); } catch (CloudCodeException) { refused = true; }
+    bool logged; lock (journal) logged = journal.Any(l => l.Contains("неверный код"));
+    Check(refused && logged, "Чужой код отклоняется и попадает в журнал");
+    var found = await CloudClient.DiscoverAsync(server.Port, TimeSpan.FromSeconds(2), default);
+    Check(found.Any(e => e.Port == server.Port), "Компьютер находится в сети сам, без ввода адреса", string.Join(", ", found));
+}
+
+// ---------- 7м ----------
+Section("7м. Своя загрузка компонентов распознавания (на поддельном сервере, без интернета)");
+{
+    string dir = Path.Combine(outDir, "Компоненты"), src = Path.Combine(dir, "src"), target = Path.Combine(dir, "speech");
+    Directory.CreateDirectory(Path.Combine(src, "pack", "lib"));
+    var plainBytes = new byte[3 * 1024 * 1024 + 17];
+    new Random(5).NextBytes(plainBytes);
+    File.WriteAllText(Path.Combine(src, "pack", "lib", "nvidia_one.dll"), "one");
+    File.WriteAllText(Path.Combine(src, "pack", "lib", "nvidia_two.dll"), "two");
+    File.WriteAllText(Path.Combine(src, "pack", "lib", "readme.txt"), "лишнее");
+    string zip = Path.Combine(src, "libs.zip"), tbz = Path.Combine(src, "model.tar.bz2");
+    System.IO.Compression.ZipFile.CreateFromDirectory(Path.Combine(src, "pack"), zip);
+    var tar = await ProcessRunner.RunAsync(Path.Combine(Environment.SystemDirectory, "tar.exe"), ["-cjf", tbz, "-C", Path.Combine(src, "pack"), "lib"], default);
+    var served = new FakeFiles(new() { ["/model.bin"] = plainBytes, ["/libs.zip"] = File.ReadAllBytes(zip), ["/model.tar.bz2"] = File.ReadAllBytes(tbz) });
+    SpeechDownload D(string name, SpeechArchive kind = SpeechArchive.None, params string[] pick)
+    {
+        var bytes = served.Files["/" + name];
+        return new("https://example.invalid/" + name, bytes.Length, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant(), kind, pick);
+    }
+    SpeechPart[] parts =
+    [
+        new("Модель", "model", [D("model.bin")], ["model.bin"]),
+        new("Архив zip", "runtime", [D("libs.zip", SpeechArchive.Zip, "nvidia*.dll")], ["nvidia_one.dll", "nvidia_two.dll"]),
+        new("Архив tar.bz2", "tar", [D("model.tar.bz2", SpeechArchive.TarBz2, "nvidia_one.dll")], ["nvidia_one.dll"]),
+    ];
+    // половина файла уже скачана раньше — должна докачаться только вторая
+    Directory.CreateDirectory(Path.Combine(target, ".download"));
+    File.WriteAllBytes(Path.Combine(target, ".download", "model.bin.part"), plainBytes[..(plainBytes.Length / 2)]);
+    using var http = new HttpClient(served);
+    await SpeechSetup.InstallAsync(parts, target, http, null, default);
+    Check(File.ReadAllBytes(Path.Combine(target, "model", "model.bin")).AsSpan().SequenceEqual(plainBytes) && served.Ranges.Contains(plainBytes.Length / 2),
+        "Обычный файл докачивается с места обрыва и проверяется по SHA-256");
+    Check(tar.ExitCode == 0 && File.ReadAllText(Path.Combine(target, "runtime", "nvidia_two.dll")) == "two" && File.ReadAllText(Path.Combine(target, "tar", "nvidia_one.dll")) == "one"
+        && !File.Exists(Path.Combine(target, "runtime", "readme.txt")) && !File.Exists(Path.Combine(target, "tar", "nvidia_two.dll")),
+        "Из архивов zip и tar.bz2 берутся только нужные файлы");
+    Check(!Directory.Exists(Path.Combine(target, ".download")) && parts.All(p => SpeechSetup.IsPresent(p, target)), "Временная папка убрана, все компоненты на месте");
+    served.Files["/bad.bin"] = [1, 2, 3, 4];
+    bool damaged = false;
+    var bad = new SpeechPart("Повреждённый", "bad", [new("https://example.invalid/bad.bin", 4, new string('0', 64))], ["bad.bin"]);
+    try { await SpeechSetup.InstallAsync([bad], target, http, null, default); } catch (IOException) { damaged = true; }
+    Check(damaged && !File.Exists(Path.Combine(target, "bad", "bad.bin")) && !File.Exists(Path.Combine(target, ".download", "bad.bin.part")), "Файл с чужой контрольной суммой не устанавливается");
+    Check(SpeechSetup.PartsFor(Transcriber.Engines[0]).All(p => p.Downloads.All(d => d.Url.StartsWith("https://") && d.Sha256.Length == 64 && d.Size > 0)),
+        "У всех настоящих загрузок есть адрес https, размер и контрольная сумма");
+}
+
 // ---------- 8 ----------
 Section("8. Ошибка или отмена экспорта не приводит к потере фрагмента");
 {
@@ -718,6 +827,30 @@ if (perf)
     d.Dispose();
 }
 
+// ---------- 7н ----------
+Section("7н. Файлы .amtrack в Windows: значок всегда, двойной щелчок — по настройке (во временном разделе реестра)");
+if (OperatingSystem.IsWindows())
+{
+    const string scratch = @"Software\AudioMarkTests";
+    Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(scratch, false);
+    string icon = Path.Combine(outDir, "amtrack.ico");
+    File.Copy(Path.Combine(root, "assets", "icon", "amtrack.ico"), icon, true);
+    using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(scratch))
+    {
+        string? Read(string path) { using var k = key.OpenSubKey(path); return k?.GetValue(null) as string; }
+        const string command = @"AudioMark.Track\shell\open\command";
+        bool first = AudioMark.App.TrackFileType.Apply(key, key, @"C:\P\AudioMarkPlayer.exe", icon, open: false);
+        Check(first && Read(".amtrack") == "AudioMark.Track" && Read(@"AudioMark.Track\DefaultIcon") == icon && Read(command) is null,
+            "По умолчанию записан только значок, двойным щелчком файл не открывается");
+        Check(!AudioMark.App.TrackFileType.Apply(key, key, @"C:\P\AudioMarkPlayer.exe", icon, open: false), "Повторный запуск ничего не переписывает");
+        AudioMark.App.TrackFileType.Apply(key, key, @"C:\P\AudioMarkPlayer.exe", icon, open: true);
+        Check(Read(command) == "\"C:\\P\\AudioMarkPlayer.exe\" \"%1\"", "Галочка включена: двойной щелчок открывает плеер с этим файлом");
+        AudioMark.App.TrackFileType.Apply(key, key, @"C:\P\AudioMarkPlayer.exe", icon, open: false);
+        Check(Read(command) is null && Read(@"AudioMark.Track\DefaultIcon") == icon, "Галочка снята: команда открытия убрана, значок остался");
+    }
+    Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(scratch, false);
+}
+
 Console.WriteLine($"\nИТОГО: пройдено {passed}, не пройдено {failed}");
 return failed == 0 ? 0 : 1;
 
@@ -729,4 +862,22 @@ sealed class SyncProgress2(Action<OpProgress> a) : IProgress<OpProgress>
 sealed class SyncProgress(Action<double> a) : IProgress<double>
 {
     public void Report(double value) => a(value);
+}
+
+/// <summary>Поддельный сайт загрузок: отдаёт файлы из памяти и поддерживает докачку.</summary>
+sealed class FakeFiles(Dictionary<string, byte[]> files) : HttpMessageHandler
+{
+    public Dictionary<string, byte[]> Files { get; } = files;
+    public List<long> Ranges { get; } = new();
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        if (!Files.TryGetValue(request.RequestUri!.AbsolutePath, out var bytes)) return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+        long from = request.Headers.Range?.Ranges.First().From ?? 0;
+        if (from > 0) Ranges.Add(from);
+        return Task.FromResult(new HttpResponseMessage(from > 0 ? System.Net.HttpStatusCode.PartialContent : System.Net.HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(bytes, (int)from, bytes.Length - (int)from)
+        });
+    }
 }

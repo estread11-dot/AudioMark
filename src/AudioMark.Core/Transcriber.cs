@@ -11,7 +11,7 @@ public sealed record SpeechEngine(string Key, string Title, string Folder, strin
 public sealed record SpokenWord(long StartMs, long EndMs, string Text);
 
 /// <summary>
-/// Распознавание речи локальными моделями NVIDIA Parakeet v3 и GigaAM v3 (sherpa-onnx, на видеокарте NVIDIA).
+/// Распознавание речи локальными моделями NVIDIA Parakeet v3 и GigaAM v4 (sherpa-onnx, на видеокарте NVIDIA).
 /// Работает отдельный процесс AudioMark.Transcriber.exe: после его выхода видеопамять освобождается полностью.
 /// Звук никуда не отправляется. Расшифровывается ОРИГИНАЛЬНАЯ запись; на смонтированную шкалу текст
 /// переносится так же, как импортируемые субтитры.
@@ -24,7 +24,7 @@ public static class Transcriber
     [
         new("parakeet", "NVIDIA Parakeet TDT 0.6B v3 — быстро (≈ минута на час записи), с пунктуацией", "parakeet-tdt-0.6b-v3",
             ["encoder.onnx", "encoder.weights", "decoder.onnx", "joiner.onnx", "tokens.txt"]),
-        new("gigaam", "GigaAM v3 (Сбер) — точнее в именах и числах, в 5–6 раз медленнее", "gigaam-v3",
+        new("gigaam", "GigaAM v4 (Сбер) — точнее на русском (≈ 5 минут на час записи), с пунктуацией", "gigaam-v4",
             ["encoder.int8.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt"]),
     ];
 
@@ -32,29 +32,23 @@ public static class Transcriber
         ["sherpa-onnx-c-api.dll", "onnxruntime.dll", "onnxruntime_providers_cuda.dll", "onnxruntime_providers_shared.dll", "cudnn64_9.dll", "silero_vad.onnx"];
     private static readonly string[] CublasFiles = ["cublas64_13.dll", "cublasLt64_13.dll"];
 
-    /// <summary>Папки, где ищутся модели и библиотеки: своя и общая с программой TubeAnswers (если она установлена).</summary>
-    public static IEnumerable<string> SpeechFolders
-    {
-        get
-        {
-            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            yield return Path.Combine(local, "AudioMark", "speech");
-            yield return Path.Combine(local, "TubeAnswers", "Models");
-        }
-    }
+    /// <summary>Собственная папка AudioMark с моделями и библиотеками; их скачивает сама программа (<see cref="SpeechSetup"/>).</summary>
+    public static string SpeechRoot { get; set; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AudioMark", "speech");
 
     private static bool HasAll(string dir, IEnumerable<string> files) => Directory.Exists(dir) && files.All(f => File.Exists(Path.Combine(dir, f)));
 
-    public static string? RuntimeDir => SpeechFolders.Select(f => Path.Combine(f, "runtime")).FirstOrDefault(d => HasAll(d, RuntimeFiles));
-    public static string? ModelDir(SpeechEngine e) => SpeechFolders.Select(f => Path.Combine(f, e.Folder)).FirstOrDefault(d => HasAll(d, e.RequiredFiles));
+    public static string? RuntimeDir => Path.Combine(SpeechRoot, "runtime") is var d && HasAll(d, RuntimeFiles) ? d : null;
+    public static string? ModelDir(SpeechEngine e) => Path.Combine(SpeechRoot, e.Folder) is var d && HasAll(d, e.RequiredFiles) ? d : null;
     public static bool IsInstalled(SpeechEngine e) => ModelDir(e) is not null;
 
     /// <summary>Папка с cuBLAS 13: runtime или установленный CUDA Toolkit 13.</summary>
-    public static string? CublasDir
+    public static string? CublasDir => RuntimeDir is { } rt && HasAll(rt, CublasFiles) ? rt : CudaToolkitBin;
+
+    public static string? CudaToolkitBin
     {
         get
         {
-            if (RuntimeDir is { } rt && HasAll(rt, CublasFiles)) return rt;
             var roots = new List<string>();
             foreach (System.Collections.DictionaryEntry e in Environment.GetEnvironmentVariables())
                 if (e.Key is string k && e.Value is string v && (k.StartsWith("CUDA_PATH_V13", StringComparison.OrdinalIgnoreCase) || k.Equals("CUDA_PATH", StringComparison.OrdinalIgnoreCase)))

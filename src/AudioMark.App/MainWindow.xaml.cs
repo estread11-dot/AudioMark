@@ -146,7 +146,7 @@ public partial class MainWindow : Window
         Add("open", "Открыть…", OpenDialog, Idle, "open", "Открыть аудио, видео или проект", null, (Key.O, C));
         Add("openUrl", "Импорт по ссылке…", ImportUrl, Idle, "link", "Импорт звука и русских субтитров по ссылке YouTube", null, (Key.U, C));
         Add("importSubs", "Импортировать субтитры SRT/VTT…", ImportSubtitles, HasDoc, "subs", null, null, (Key.I, CS));
-        Add("transcribe", "Расшифровать звук локальной моделью…", TranscribeAudio, HasDoc, "subs", "Локальное распознавание речи (Parakeet v3 или GigaAM v3) — точнее автоматических субтитров YouTube", null, (Key.F10, N));
+        Add("transcribe", "Расшифровать звук локальной моделью…", TranscribeAudio, HasDoc, "subs", "Локальное распознавание речи (Parakeet v3 или GigaAM v4) — точнее автоматических субтитров YouTube", null, (Key.F10, N));
         Add("fetchSubs", "Загрузить субтитры по ссылке…", FetchSubtitlesByUrl, HasDoc, "link");
         Add("save", "Сохранить проект", () => SaveProject(false), HasDoc, "save", "Сохранить проект", null, (Key.S, C));
         Add("saveAs", "Сохранить проект как…", () => SaveProject(true), HasDoc, null, null, null, (Key.S, CS));
