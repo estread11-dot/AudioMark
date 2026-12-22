@@ -20,6 +20,8 @@ public static class Player
     public static MobileTrack? Current => Index >= 0 && Index < Queue.Count ? Queue[Index] : null;
     public static bool Prepared { get; private set; }
     public static bool Playing { get; private set; }
+    /// <summary>Отрезок открывается и сразу заиграет (например, следующий при «Играть подряд»).</summary>
+    public static bool Starting => _playWhenReady && (_opening || (_mp is not null && !Prepared));
     public static string? Error { get; private set; }
     public static float Speed { get; private set; } = 1f;
     public static bool AutoNext { get; set; }
@@ -250,7 +252,11 @@ public sealed class PlaybackService : Service
     private AudioFocusRequestClass? _focus;
     private bool _foreground;
 
-    public static void Ensure(Context ctx) => ctx.StartForegroundService(new Intent(ctx, typeof(PlaybackService)));
+    public static void Ensure(Context ctx)
+    {
+        try { ctx.StartForegroundService(new Intent(ctx, typeof(PlaybackService))); }
+        catch (Java.Lang.IllegalStateException) { /* Android не разрешил запуск из фона: звук идёт и без него */ }
+    }
 
     public override IBinder? OnBind(Intent? intent) => null;
 
@@ -274,7 +280,7 @@ public sealed class PlaybackService : Service
     public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
     {
         // служба, запущенная как фоновая, обязана сразу показать уведомление
-        Show();
+        Show(true);
         switch (intent?.Action)
         {
             case ActionToggle: Player.Toggle(this); break;
@@ -303,7 +309,7 @@ public sealed class PlaybackService : Service
     private PendingIntent Action(string action, int code) =>
         PendingIntent.GetService(this, code, new Intent(this, typeof(PlaybackService)).SetAction(action), PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent)!;
 
-    private void Show()
+    private void Show(bool started = false)
     {
         var t = Player.Current;
         string title = t?.Item.Title ?? "AudioMark Плеер", sub = t?.Item.Lecture ?? "";
@@ -331,15 +337,24 @@ public sealed class PlaybackService : Service
             .AddAction(new Notification.Action.Builder(Android.Graphics.Drawables.Icon.CreateWithResource(this, Android.Resource.Drawable.IcMediaNext), "Следующий", Action(ActionNext, 3)).Build())!
             .SetStyle(new Notification.MediaStyle().SetMediaSession(_session?.SessionToken)!.SetShowActionsInCompactView(0, 1, 2))!;
         var note = b.Build()!;
-        if (!_foreground || Player.Playing)
+        // Из фона Android 12+ не даёт поднимать службу заново — приложение падало, когда отрезок доигрывал
+        // при погашенном экране. Поэтому: только пока идёт звук (или вот-вот пойдёт) и при самом запуске службы.
+        bool active = Player.Playing || Player.Starting;
+        if (!(started || active) || !Foreground(note))
+            ((NotificationManager)GetSystemService(NotificationService)!).Notify(NoteId, note);
+        // на паузе уведомление можно смахнуть: служба перестаёт быть «обязательной», но остаётся в памяти
+        if (!active && _foreground) { StopForeground(StopForegroundFlags.Detach); _foreground = false; }
+    }
+
+    private bool Foreground(Notification note)
+    {
+        try
         {
             if (Build.VERSION.SdkInt >= BuildVersionCodes.Q) StartForeground(NoteId, note, ForegroundService.TypeMediaPlayback);
             else StartForeground(NoteId, note);
-            _foreground = true;
+            return _foreground = true;
         }
-        else ((NotificationManager)GetSystemService(NotificationService)!).Notify(NoteId, note);
-        // на паузе уведомление можно смахнуть: служба перестаёт быть «обязательной», но остаётся в памяти
-        if (!Player.Playing && _foreground) { StopForeground(StopForegroundFlags.Detach); _foreground = false; }
+        catch (Java.Lang.IllegalStateException) { return false; }
     }
 
     public override void OnTaskRemoved(Intent? rootIntent)

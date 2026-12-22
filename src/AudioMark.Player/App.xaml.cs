@@ -17,6 +17,15 @@ public partial class App : Application
         ("Claude", "Крем и терракота (светлая)"), ("Paper", "Бумага и чернила (светлая)")
     ];
 
+    /// <summary>Виды кнопок плеера (стили — Looks/*.xaml, «Классика» — общие стили без добавок).</summary>
+    public static readonly (string Key, string Title, string Hint)[] Looks =
+    [
+        ("classic", "Классика", "прямоугольные кнопки, как раньше"),
+        ("round", "Круглые", "большая круглая кнопка по центру"),
+        ("capsule", "Капсулы", "крупные скруглённые «пилюли» и толстая дорожка"),
+        ("minimal", "Минимализм", "тонкие линии, без рамок")
+    ];
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -36,7 +45,11 @@ public partial class App : Application
         // служебная проверка режима голосового движка: --voice "имя голоса" (настройки пользователя не изменяются)
         int va = Array.IndexOf(e.Args, "--voice");
         if (va >= 0 && va + 1 < e.Args.Length) { Settings.TtsVoice = e.Args[va + 1]; Settings.Transient = true; }
+        // служебный снимок другого вида кнопок: --look capsule (настройки пользователя не изменяются)
+        int la = Array.IndexOf(e.Args, "--look");
+        if (la >= 0 && la + 1 < e.Args.Length) { Settings.Look = e.Args[la + 1]; Settings.Transient = true; }
         ApplyTheme(Settings.Theme, false);
+        ApplyLook(Settings.Look);
         // служебная проверка синтеза без звука: --tts-test файл.wav [ключ голоса]
         int tt = Array.IndexOf(e.Args, "--tts-test");
         if (tt >= 0 && tt + 1 < e.Args.Length)
@@ -82,12 +95,25 @@ public partial class App : Application
         Settings.Theme = name;
         if (notify) ThemeChanged?.Invoke();
     }
+
+    /// <summary>Подключает стили выбранного вида кнопок поверх общих; открытое окно меняется сразу.</summary>
+    public static void ApplyLook(string key)
+    {
+        if (!Looks.Any(l => l.Key == key)) key = "classic";
+        var merged = Current.Resources.MergedDictionaries;
+        if (merged.FirstOrDefault(d => d.Source?.OriginalString.StartsWith("Looks/") == true) is { } old) merged.Remove(old);
+        if (key != "classic")
+            merged.Add(new ResourceDictionary { Source = new Uri($"Looks/{char.ToUpperInvariant(key[0])}{key[1..]}.xaml", UriKind.Relative) });
+        Settings.Look = key;
+    }
 }
 
 /// <summary>Настройки плеера. Папки и тема по умолчанию берутся из настроек AudioMark.</summary>
 public sealed class PlayerSettings
 {
     public string Theme { get; set; } = "Coffee";
+    /// <summary>Вид кнопок: classic, round, capsule или minimal.</summary>
+    public string Look { get; set; } = "classic";
     public List<string> Folders { get; set; } = new();
     public double Volume { get; set; } = 1.0;
     public double Speed { get; set; } = 1.0;

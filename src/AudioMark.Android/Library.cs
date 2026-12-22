@@ -52,6 +52,9 @@ public static class Prefs
     public static void SetCloudAuto(Context c, bool v) => P(c).Edit()!.PutBoolean("cloudAuto", v)!.Apply();
 
     /// <summary>Продолжать с того же места, где остановились.</summary>
+    /// <summary>Вид кнопок плеера (см. Looks).</summary>
+    public static string Look(Context c) => P(c).GetString("look", "classic") ?? "classic";
+    public static void SetLook(Context c, string key) => P(c).Edit()!.PutString("look", key)!.Apply();
     public static bool Resume(Context c) => P(c).GetBoolean("resume", true);
     public static void SetResume(Context c, bool v) => P(c).Edit()!.PutBoolean("resume", v)!.Apply();
     public static string LastTrack(Context c) => P(c).GetString("lastTrack", "") ?? "";

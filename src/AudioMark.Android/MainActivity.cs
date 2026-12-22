@@ -26,6 +26,10 @@ public sealed class MainActivity : Activity
     private static readonly float[] Speeds = [0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f];
 
     private Palette _p = Palette.All[0];
+    private string _look = "classic"; // вид кнопок, см. Looks
+    private bool Classic => _look == "classic";
+    /// <summary>Телефон боком: по высоте кнопки и текст друг под другом не помещаются.</summary>
+    private bool Short => Resources!.Configuration! is { ScreenHeightDp: < 500 } c && c.ScreenWidthDp > c.ScreenHeightDp;
     private List<MobileTrack> _all = new();
     private List<MobileTrack> _shown = new();
     private string _query = "";
@@ -38,7 +42,9 @@ public sealed class MainActivity : Activity
     private Java.Lang.Runnable? _tick;
 
     // экран плеера
-    private TextView? _text, _time, _playBtn, _speedBtn, _note, _link;
+    private TextView? _text, _time, _timeLeft, _playBtn, _speedBtn, _note, _link;
+    private ImageView? _playIcon; // кнопка воспроизведения в новых видах
+    private bool? _iconPlaying;
     private SeekBar? _seek;
     private ScrollView? _scroll;
     private bool _seeking;
@@ -52,6 +58,7 @@ public sealed class MainActivity : Activity
     {
         base.OnCreate(savedInstanceState);
         _p = Palette.Find(Prefs.Theme(this));
+        _look = Prefs.Look(this);
         Player.SetSpeed(Prefs.Speed(this));
         Player.AutoNext = Prefs.AutoNext(this);
         Player.Changed += OnPlayerChanged;
@@ -61,6 +68,12 @@ public sealed class MainActivity : Activity
         _playerScreen = Player.Current is not null && savedInstanceState?.GetBoolean("player") == true;
         Render();
         Rescan();
+    }
+
+    public override void OnConfigurationChanged(Android.Content.Res.Configuration newConfig)
+    {
+        base.OnConfigurationChanged(newConfig);
+        if (_playerScreen || !Classic) Render(); // расположение зависит от поворота экрана
     }
 
     protected override void OnSaveInstanceState(Bundle outState)
@@ -162,6 +175,30 @@ public sealed class MainActivity : Activity
     }
 #pragma warning restore CA1422
 
+    // С Android 16 OnBackPressed не вызывается: «Назад» из плеера к списку ловится здесь.
+    // Пока открыт список, обработчика нет, и система сворачивает приложение сама.
+    private BackHandler? _back;
+
+    private void UpdateBack()
+    {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(33)) return;
+        if (_playerScreen && _back is null)
+        {
+            _back = new BackHandler(() => { _playerScreen = false; Render(); });
+            OnBackInvokedDispatcher.RegisterOnBackInvokedCallback(0, _back);
+        }
+        else if (!_playerScreen && _back is not null)
+        {
+            OnBackInvokedDispatcher.UnregisterOnBackInvokedCallback(_back);
+            _back = null;
+        }
+    }
+
+    private sealed class BackHandler(Action back) : Java.Lang.Object, Android.Window.IOnBackInvokedCallback
+    {
+        public void OnBackInvoked() => back();
+    }
+
     // ---------- библиотека ----------
 
     private void Rescan()
@@ -230,6 +267,30 @@ public sealed class MainActivity : Activity
         var note = new TextView(this) { Text = "Отрезок откроется там, где вы остановились, а после запуска приложения — тот, что слушали последним." };
         note.SetTextSize(ComplexUnitType.Sp, 13);
         box.AddView(note, Lp(Match, Wrap, 0, Dp(32), 0, 0, Dp(4)));
+
+        var lookTitle = new TextView(this) { Text = "Вид кнопок" };
+        lookTitle.SetTextSize(ComplexUnitType.Sp, 14);
+        lookTitle.SetTypeface(Typeface.DefaultBold, TypefaceStyle.Bold);
+        box.AddView(lookTitle, Lp(Match, Wrap, 0, Dp(4), Dp(14), 0, Dp(2)));
+        var group = new RadioGroup(this) { Orientation = Orientation.Vertical };
+        var ids = new int[Looks.All.Length];
+        for (int i = 0; i < Looks.All.Length; i++)
+        {
+            var radio = new RadioButton(this) { Text = Looks.All[i].Title, Id = View.GenerateViewId() };
+            radio.SetTextSize(ComplexUnitType.Sp, 16);
+            ids[i] = radio.Id;
+            group.AddView(radio);
+        }
+        group.Check(ids[Math.Max(0, Array.FindIndex(Looks.All, l => l.Key == _look))]);
+        group.CheckedChange += (_, e) =>
+        {
+            int i = Array.IndexOf(ids, e.CheckedId);
+            if (i < 0) return;
+            _look = Looks.All[i].Key;
+            Prefs.SetLook(this, _look);
+            Render(); // меняется сразу, экран виден за окном настроек
+        };
+        box.AddView(group);
         new AlertDialog.Builder(this).SetTitle("Настройки")!.SetView(box)!
             .SetNeutralButton("Оформление…", (_, _) => ChooseTheme())!
             .SetPositiveButton("Готово", (_, _) => { })!.Show();
@@ -278,12 +339,44 @@ public sealed class MainActivity : Activity
         return t;
     }
 
+    /// <summary>Подложка с заданными скруглениями и отзывом на касание (для новых видов кнопок).</summary>
+    private Drawable Touch(Color fill, float tl, float tr, float br, float bl, Color? ring = null)
+    {
+        float[] radii = [Dp(tl), Dp(tl), Dp(tr), Dp(tr), Dp(br), Dp(br), Dp(bl), Dp(bl)];
+        var shape = new GradientDrawable();
+        shape.SetColor(fill);
+        shape.SetCornerRadii(radii);
+        if (ring is { } stroke) shape.SetStroke(Dp(2), stroke);
+        var mask = new GradientDrawable();
+        mask.SetColor(Color.White);
+        mask.SetCornerRadii(radii);
+        var ripple = new Color(_p.Light ? 0x22000000 : 0x33FFFFFF);
+        return new RippleDrawable(Android.Content.Res.ColorStateList.ValueOf(ripple), shape, mask);
+    }
+
+    private Drawable Touch(Color fill, float radius, Color? ring = null) => Touch(fill, radius, radius, radius, radius, ring);
+
+    /// <summary>Кнопка со значком (новые виды).</summary>
+    private ImageView IconBtn(string icon, string hint, Action click, int color, Drawable back, int padding)
+    {
+        var v = new ImageView(this) { Clickable = true, ContentDescription = hint };
+        v.SetImageDrawable(new PlayerIcon(icon, new Color(color)));
+        v.SetScaleType(ImageView.ScaleType.FitCenter);
+        v.SetPadding(padding, padding, padding, padding);
+        v.Background = back;
+        v.Click += (_, _) => click();
+        return v;
+    }
+
     private TextView Btn(string text, Action click, bool accent = false, float size = 15)
     {
-        var b = Label(text, size, accent ? _p.AccentText : _p.Text, accent);
+        bool minimal = _look == "minimal";
+        var b = Label(text, size, accent ? (minimal ? _p.Accent : _p.AccentText) : _p.Text, accent);
         b.Gravity = GravityFlags.Center;
         b.SetPadding(Dp(14), Dp(10), Dp(14), Dp(10));
-        b.Background = Box(accent ? _p.Accent : _p.PanelAlt, accent ? 0 : _p.Border, 10);
+        b.Background = Classic ? Box(accent ? _p.Accent : _p.PanelAlt, accent ? 0 : _p.Border, 10)
+            : minimal ? Touch(Color.Transparent, 22, accent ? new Color(_p.Accent) : null)
+            : Touch(new Color(accent ? _p.Accent : _p.PanelAlt), 24);
         b.Clickable = true;
         b.Click += (_, _) => click();
         return b;
@@ -309,7 +402,16 @@ public sealed class MainActivity : Activity
         var root = new InsetLayout(this) { Orientation = Orientation.Vertical };
         root.SetBackgroundColor(new Color(_p.Bg));
         _text = null; _seek = null; _textKey = null; _shownWords = -1;
-        if (_playerScreen && Player.Current is not null) BuildPlayer(root); else { _playerScreen = false; BuildList(root); }
+        _playBtn = null; _playIcon = null; _timeLeft = null; _iconPlaying = null;
+        LinearLayout page = root;
+        if (!Classic && !(_playerScreen && Short) && Resources!.Configuration!.ScreenWidthDp > 760)
+        {
+            page = new LinearLayout(this) { Orientation = Orientation.Vertical };
+            root.SetGravity(GravityFlags.CenterHorizontal);
+            root.AddView(page, new LinearLayout.LayoutParams(Dp(720), Match));
+        }
+        if (_playerScreen && Player.Current is not null) BuildPlayer(page); else { _playerScreen = false; BuildList(page); }
+        UpdateBack();
         SetContentView(root);
         root.RequestApplyInsets();
         if (_playerScreen) Sync();
@@ -353,7 +455,7 @@ public sealed class MainActivity : Activity
         search.SetTextSize(ComplexUnitType.Sp, 16);
         search.SetTextColor(new Color(_p.Text));
         search.SetHintTextColor(new Color(_p.TextDim));
-        search.Background = Box(_p.InputBg, _p.Border, 10);
+        search.Background = Box(_p.InputBg, _p.Border, Classic ? 10 : 24);
         search.SetPadding(Dp(14), Dp(11), Dp(14), Dp(11));
         root.AddView(search, Lp(Match, Wrap, 0, pad, Dp(6), pad, Dp(8)));
 
@@ -401,12 +503,20 @@ public sealed class MainActivity : Activity
             var mini = new LinearLayout(this) { Orientation = Orientation.Horizontal };
             mini.SetGravity(GravityFlags.CenterVertical);
             mini.SetPadding(Dp(14), Dp(8), Dp(8), Dp(8));
-            mini.Background = Box(_p.Panel, _p.Border);
+            mini.Background = Classic ? Box(_p.Panel, _p.Border) : Box(_p.Panel, 0, 32);
             var name = Label(cur.Item.Title, 15, _p.Text, true);
             name.SetSingleLine(true);
             name.Ellipsize = TextUtils.TruncateAt.End;
             mini.AddView(name, Lp(0, Wrap, 1));
-            mini.AddView(Btn(Player.Playing ? "❚❚" : "▶", () => Player.Toggle(this), true), Lp(Dp(54), Wrap));
+            if (Classic)
+                mini.AddView(Btn(Player.Playing ? "❚❚" : "▶", () => Player.Toggle(this), true), Lp(Dp(54), Wrap));
+            else
+            {
+                bool minimal = _look == "minimal";
+                var back = minimal ? Touch(Color.Transparent, 24, new Color(_p.Accent)) : Touch(new Color(_p.Accent), 24);
+                mini.AddView(IconBtn(Player.Playing ? "pause" : "play", Player.Playing ? "Пауза" : "Воспроизвести",
+                    () => Player.Toggle(this), minimal ? _p.Accent : _p.AccentText, back, Dp(12)), Lp(Dp(_look == "capsule" ? 76 : 48), Dp(48)));
+            }
             mini.Clickable = true;
             mini.Click += (_, _) => { _playerScreen = true; Render(); };
             root.AddView(mini, Lp(Match, Wrap, 0, pad, Dp(8), pad, 0));
@@ -439,7 +549,7 @@ public sealed class MainActivity : Activity
             bool current = Player.Current?.Key == t.Key;
             var card = new LinearLayout(a) { Orientation = Orientation.Vertical };
             card.SetPadding(a.Dp(14), a.Dp(11), a.Dp(14), a.Dp(11));
-            card.Background = a.Box(current ? a._p.PanelAlt : a._p.Bg, current ? a._p.Accent : 0);
+            card.Background = a.Box(current ? a._p.PanelAlt : a._p.Bg, current ? a._p.Accent : 0, a.Classic ? 12 : a._look == "capsule" ? 28 : 20);
             card.AddView(a.Label(t.Item.Title, 16.5f, a._p.Text, true));
             if (t.Item.Lecture.Length > 0)
             {
@@ -464,64 +574,48 @@ public sealed class MainActivity : Activity
     {
         var t = Player.Current!;
         int pad = Dp(16);
+        // на невысоком экране — две колонки: слева кнопки, справа текст
+        LinearLayout left = root, right = root;
+        if (Short)
+        {
+            root.Orientation = Orientation.Horizontal;
+            left = new LinearLayout(this) { Orientation = Orientation.Vertical };
+            right = new LinearLayout(this) { Orientation = Orientation.Vertical };
+            var controls = new ScrollView(this);
+            controls.AddView(left);
+            root.AddView(controls, new LinearLayout.LayoutParams(0, Match, 1));
+            root.AddView(right, new LinearLayout.LayoutParams(0, Match, 1));
+        }
         var top = new LinearLayout(this) { Orientation = Orientation.Horizontal };
         top.SetGravity(GravityFlags.CenterVertical);
         top.SetPadding(Dp(8), Dp(8), pad, 0);
         top.AddView(Btn("‹ Отрезки", () => { _playerScreen = false; Render(); }, false, 14));
-        root.AddView(top);
+        left.AddView(top);
 
         var title = Label(t.Item.Title, 21, _p.Text, true);
         title.SetPadding(pad, Dp(8), pad, 0);
-        root.AddView(title);
+        left.AddView(title);
         string sub = string.Join("  ·  ", new[] { t.Item.Lecture, t.Item.Range.Length > 0 ? "в оригинале " + t.Item.Range : "" }.Where(s => s.Length > 0));
         if (sub.Length > 0)
         {
             var s = Label(sub, 13, _p.TextDim);
             s.SetPadding(pad, Dp(2), pad, 0);
-            root.AddView(s);
+            left.AddView(s);
         }
 
         // карточка управления
         var card = new LinearLayout(this) { Orientation = Orientation.Vertical };
         card.SetPadding(Dp(12), Dp(10), Dp(12), Dp(10));
-        card.Background = Box(_p.Panel, _p.Border);
+        card.Background = Classic ? Box(_p.Panel, _p.Border) : _look == "minimal" ? null : Box(_p.Panel, 0, _look == "capsule" ? 32 : 28);
         _seek = new SeekBar(this) { Max = 1000 };
-        _seek.ProgressTintList = Android.Content.Res.ColorStateList.ValueOf(new Color(_p.Accent));
-        _seek.ThumbTintList = Android.Content.Res.ColorStateList.ValueOf(new Color(_p.Accent));
-        _seek.ProgressBackgroundTintList = Android.Content.Res.ColorStateList.ValueOf(new Color(_p.Border));
         _seek.StartTrackingTouch += (_, _) => _seeking = true;
         _seek.StopTrackingTouch += (_, e) => { _seeking = false; Player.Seek((int)((long)Player.DurationMs * e.SeekBar!.Progress / 1000)); Sync(); };
-        card.AddView(_seek, Lp(Match, Wrap));
-        _time = Label("00:00 / 00:00", 13, _p.TextDim);
-        _time.FontFeatureSettings = "tnum"; // цифры одной ширины: время не «дрожит»
-        _time.Gravity = GravityFlags.Right;
-        card.AddView(_time, Lp(Match, Wrap, 0, 0, 0, Dp(8), Dp(6)));
-        var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-        row.SetGravity(GravityFlags.CenterVertical);
-        row.AddView(Btn("⏮", () => Player.Step(this, -1), false, 18), Lp(0, Wrap, 1, 0, 0, Dp(8), 0));
-        _playBtn = Btn("▶", () => Player.Toggle(this), true, 20);
-        row.AddView(_playBtn, Lp(0, Wrap, 1.6f, 0, 0, Dp(8), 0));
-        row.AddView(Btn("⏭", () => Player.Step(this, 1), false, 18), Lp(0, Wrap, 1, 0, 0, Dp(8), 0));
-        _speedBtn = Btn("×1", () =>
-        {
-            int i = Array.FindIndex(Speeds, s => Math.Abs(s - Player.Speed) < 0.01f);
-            float next = Speeds[(i + 1 + Speeds.Length) % Speeds.Length];
-            Player.SetSpeed(next);
-            Prefs.SetSpeed(this, next);
-        }, false, 15);
-        row.AddView(_speedBtn, Lp(0, Wrap, 1.1f));
-        card.AddView(row);
-        var auto = new CheckBox(this) { Text = "Играть подряд", Checked = Player.AutoNext };
-        auto.SetTextColor(new Color(_p.Text));
-        auto.SetTextSize(ComplexUnitType.Sp, 14);
-        auto.ButtonTintList = Android.Content.Res.ColorStateList.ValueOf(new Color(_p.Accent));
-        auto.CheckedChange += (_, e) => { Player.AutoNext = e.IsChecked; Prefs.SetAutoNext(this, e.IsChecked); };
-        card.AddView(auto, Lp(Wrap, Wrap, 0, 0, Dp(4), 0, 0));
-        root.AddView(card, Lp(Match, Wrap, 0, pad, Dp(10), pad, 0));
+        if (Classic) BuildClassicControls(card); else BuildModernControls(card);
+        left.AddView(card, Lp(Match, Wrap, 0, pad, Dp(10), pad, Short ? Dp(10) : 0));
 
         // текст
         _scroll = new ScrollView(this);
-        _scroll.Background = Box(_p.InputBg, _p.Border);
+        _scroll.Background = Classic ? Box(_p.InputBg, _p.Border) : Box(_p.InputBg, _look == "minimal" ? _p.Border : 0, 24);
         var inner = new LinearLayout(this) { Orientation = Orientation.Vertical };
         inner.SetPadding(Dp(14), Dp(12), Dp(14), Dp(14));
         _text = Label("", 18, _p.Text);
@@ -529,12 +623,12 @@ public sealed class MainActivity : Activity
         _text.SetTextIsSelectable(false);
         inner.AddView(_text);
         _scroll.AddView(inner);
-        root.AddView(_scroll, Lp(Match, 0, 1, pad, Dp(10), pad, 0));
+        right.AddView(_scroll, Lp(Match, 0, 1, pad, Dp(10), pad, 0));
         // пояснение стоит под полем текста: внутри поля место заранее занято ещё не напечатанными словами
         _note = Label("", 12, _p.TextDim);
         _note.SetPadding(pad + Dp(2), Dp(4), pad, 0);
         _note.Visibility = ViewStates.Gone;
-        root.AddView(_note);
+        right.AddView(_note);
         // касание слова — переход к нему
         float downX = 0, downY = 0;
         _text.Touch += (_, e) =>
@@ -554,7 +648,7 @@ public sealed class MainActivity : Activity
         // ссылка на YouTube
         var linkCard = new LinearLayout(this) { Orientation = Orientation.Vertical };
         linkCard.SetPadding(Dp(12), Dp(8), Dp(12), Dp(10));
-        linkCard.Background = Box(_p.Panel, _p.Border);
+        linkCard.Background = Classic ? Box(_p.Panel, _p.Border) : Box(_p.Panel, 0, 24);
         _link = Label("", 13, _p.TextDim);
         _link.SetSingleLine(true);
         _link.Ellipsize = TextUtils.TruncateAt.Middle;
@@ -567,7 +661,116 @@ public sealed class MainActivity : Activity
             lr.AddView(Btn("Открыть", OpenLink, false, 13.5f), Lp(0, Wrap, 0.9f));
             linkCard.AddView(lr);
         }
-        root.AddView(linkCard, Lp(Match, Wrap, 0, pad, Dp(10), pad, Dp(12)));
+        right.AddView(linkCard, Lp(Match, Wrap, 0, pad, Dp(10), pad, Dp(12)));
+    }
+
+    // ---------- кнопки управления ----------
+
+    private void NextSpeed()
+    {
+        int i = Array.FindIndex(Speeds, s => Math.Abs(s - Player.Speed) < 0.01f);
+        float next = Speeds[(i + 1 + Speeds.Length) % Speeds.Length];
+        Player.SetSpeed(next);
+        Prefs.SetSpeed(this, next);
+    }
+
+    private CheckBox AutoNextBox()
+    {
+        var auto = new CheckBox(this) { Text = "Играть подряд", Checked = Player.AutoNext };
+        auto.SetTextColor(new Color(_p.Text));
+        auto.SetTextSize(ComplexUnitType.Sp, 14);
+        auto.ButtonTintList = Android.Content.Res.ColorStateList.ValueOf(new Color(_p.Accent));
+        auto.CheckedChange += (_, e) => { Player.AutoNext = e.IsChecked; Prefs.SetAutoNext(this, e.IsChecked); };
+        return auto;
+    }
+
+    private void BuildClassicControls(LinearLayout card)
+    {
+        _seek!.ProgressTintList = Android.Content.Res.ColorStateList.ValueOf(new Color(_p.Accent));
+        _seek.ThumbTintList = Android.Content.Res.ColorStateList.ValueOf(new Color(_p.Accent));
+        _seek.ProgressBackgroundTintList = Android.Content.Res.ColorStateList.ValueOf(new Color(_p.Border));
+        card.AddView(_seek!, Lp(Match, Wrap));
+        _time = Label("00:00 / 00:00", 13, _p.TextDim);
+        _time.FontFeatureSettings = "tnum"; // цифры одной ширины: время не «дрожит»
+        _time.Gravity = GravityFlags.Right;
+        card.AddView(_time, Lp(Match, Wrap, 0, 0, 0, Dp(8), Dp(6)));
+        var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        row.SetGravity(GravityFlags.CenterVertical);
+        row.AddView(Btn("⏮", () => Player.Step(this, -1), false, 18), Lp(0, Wrap, 1, 0, 0, Dp(8), 0));
+        _playBtn = Btn("▶", () => Player.Toggle(this), true, 20);
+        row.AddView(_playBtn, Lp(0, Wrap, 1.6f, 0, 0, Dp(8), 0));
+        row.AddView(Btn("⏭", () => Player.Step(this, 1), false, 18), Lp(0, Wrap, 1, 0, 0, Dp(8), 0));
+        _speedBtn = Btn("×1", NextSpeed, false, 15);
+        row.AddView(_speedBtn, Lp(0, Wrap, 1.1f));
+        card.AddView(row);
+        card.AddView(AutoNextBox(), Lp(Wrap, Wrap, 0, 0, Dp(4), 0, 0));
+    }
+
+    /// <summary>Новые виды: дорожка во всю ширину, время по краям, кнопки по центру, ниже скорость и «подряд».</summary>
+    private void BuildModernControls(LinearLayout card)
+    {
+        bool capsule = _look == "capsule", minimal = _look == "minimal";
+        var accent = new Color(_p.Accent);
+        _seek!.ProgressDrawable = Looks.Track(Dp(capsule ? 14 : minimal ? 2 : 5), Dp(capsule ? 7 : 3), new Color(_p.Border), accent);
+        _seek.SetThumb(capsule ? Looks.Thumb(Dp(6), Dp(34), Dp(3), accent, Dp(5), new Color(_p.Panel))
+            : Looks.Thumb(Dp(minimal ? 11 : 17), Dp(minimal ? 11 : 17), Dp(9), accent));
+        _seek.SplitTrack = false;
+        card.AddView(_seek, Lp(Match, Wrap, 0, 0, Dp(4), 0, 0));
+
+        var times = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        times.SetPadding(Dp(15), 0, Dp(15), 0);
+        _timeLeft = Label("00:00", 13, _p.TextDim);
+        _time = Label("00:00", 13, _p.TextDim);
+        _timeLeft.FontFeatureSettings = _time.FontFeatureSettings = "tnum";
+        _time.Gravity = GravityFlags.Right;
+        times.AddView(_timeLeft, Lp(0, Wrap, 1));
+        times.AddView(_time, Lp(0, Wrap, 1));
+        card.AddView(times);
+
+        void Prev() => Player.Step(this, -1);
+        void Next() => Player.Step(this, 1);
+        void Toggle() => Player.Toggle(this);
+        var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        row.SetGravity(GravityFlags.Center);
+        int width = Match;
+        if (capsule)
+        {
+            // связанная группа «пилюль»: наружные углы круглые, внутренние — небольшие
+            var tonal = new Color(_p.PanelAlt);
+            row.AddView(IconBtn("prev", "Предыдущий отрезок", Prev, _p.Text, Touch(tonal, 32, 12, 12, 32), Dp(20)), Lp(0, Dp(64), 1));
+            _playIcon = IconBtn("play", "Воспроизвести", Toggle, _p.AccentText, Touch(accent, 32), Dp(16));
+            row.AddView(_playIcon, Lp(0, Dp(64), 1.7f, Dp(6), 0, Dp(6), 0));
+            row.AddView(IconBtn("next", "Следующий отрезок", Next, _p.Text, Touch(tonal, 12, 32, 32, 12), Dp(20)), Lp(0, Dp(64), 1));
+            width = Math.Min(Dp(340), Resources!.DisplayMetrics!.WidthPixels - Dp(56));
+        }
+        else
+        {
+            int side = minimal ? 52 : 58, big = minimal ? 68 : 78;
+            var skipBack = () => Touch(Color.Transparent, side / 2f);
+            int skipColor = minimal ? _p.TextDim : _p.Text;
+            row.AddView(IconBtn("prev", "Предыдущий отрезок", Prev, skipColor, skipBack(), Dp(minimal ? 14 : 15)), Lp(Dp(side), Dp(side)));
+            _playIcon = minimal
+                ? IconBtn("play", "Воспроизвести", Toggle, _p.Accent, Touch(Color.Transparent, big / 2f, accent), Dp(22))
+                : IconBtn("play", "Воспроизвести", Toggle, _p.AccentText, Touch(accent, big / 2f), Dp(23));
+            if (!minimal) _playIcon.Elevation = Dp(6);
+            row.AddView(_playIcon, Lp(Dp(big), Dp(big), 0, Dp(26), Dp(4), Dp(26), Dp(6)));
+            row.AddView(IconBtn("next", "Следующий отрезок", Next, skipColor, skipBack(), Dp(minimal ? 14 : 15)), Lp(Dp(side), Dp(side)));
+        }
+        var holder = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        holder.SetGravity(GravityFlags.CenterHorizontal);
+        holder.SetClipChildren(false);
+        row.SetClipChildren(false);
+        row.SetClipToPadding(false);
+        holder.AddView(row, new LinearLayout.LayoutParams(width, Wrap));
+        card.AddView(holder, Lp(Match, Wrap, 0, 0, Dp(6), 0, 0));
+
+        var extra = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        extra.SetGravity(GravityFlags.Center);
+        _speedBtn = Btn("×1", NextSpeed, false, 14);
+        _speedBtn.SetPadding(Dp(8), Dp(7), Dp(8), Dp(7));
+        extra.AddView(_speedBtn, Lp(Dp(72), Wrap));
+        extra.AddView(AutoNextBox(), Lp(Wrap, Wrap, 0, Dp(20), 0, 0, 0));
+        card.AddView(extra, Lp(Match, Wrap, 0, 0, Dp(8), 0, 0));
     }
 
     private string? CurrentLink(bool atMoment)
@@ -663,12 +866,19 @@ public sealed class MainActivity : Activity
     {
         if (!_playerScreen || _text is null || Player.Current is not { } t) return;
         if (_textKey != t.Key) LoadText(t);
-        _playBtn!.Text = Player.Playing ? "❚❚" : "▶";
+        if (_playBtn is not null) _playBtn.Text = Player.Playing ? "❚❚" : "▶";
+        else if (_playIcon is not null && _iconPlaying != Player.Playing)
+        {
+            _iconPlaying = Player.Playing;
+            _playIcon.SetImageDrawable(new PlayerIcon(Player.Playing ? "pause" : "play", new Color(_look == "minimal" ? _p.Accent : _p.AccentText)));
+            _playIcon.ContentDescription = Player.Playing ? "Пауза" : "Воспроизвести";
+        }
         _speedBtn!.Text = "×" + Player.Speed.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
         int pos = Player.PositionMs, dur = Player.DurationMs;
         if (dur <= 0) dur = (int)(t.Item.DurationSec * 1000);
         if (!_seeking && dur > 0) _seek!.Progress = (int)((long)pos * 1000 / dur);
-        _time!.Text = $"{Clock(pos / 1000.0)} / {Clock(dur / 1000.0)}";
+        if (_timeLeft is null) _time!.Text = $"{Clock(pos / 1000.0)} / {Clock(dur / 1000.0)}";
+        else { _timeLeft.Text = Clock(pos / 1000.0); _time!.Text = Clock(dur / 1000.0); }
         _link!.Text = Player.Error ?? (t.Item.YoutubeUrl is null ? "Ссылки на YouTube нет: отрезок сделан из локального файла." : CurrentLink(false));
         _link.SetTextColor(new Color(Player.Error is null ? _p.TextDim : _p.Accent));
         ShowWords(pos / 1000.0);

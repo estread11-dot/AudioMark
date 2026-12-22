@@ -47,6 +47,11 @@ public sealed class PlayerWindow : ThemedWindow
     private readonly TextBlock _title = Ui.Text("Выберите отрезок слева", 24, false, true);
     private readonly TextBlock _sub = Ui.Text("", 13, true);
     private readonly TextBlock _time = Ui.Text("00:00 / 00:00", 14);
+    private readonly TextBlock _timeLeft = Ui.Text("00:00", 14); // «прошло» под дорожкой — в новых видах
+    // части карточки управления, которые разные виды кнопок расставляют по-своему
+    private readonly Border _card;
+    private readonly Button _prev, _next;
+    private readonly StackPanel _transport, _opts;
     private readonly Slider _seek = new() { Minimum = 0, Maximum = 1, IsMoveToPointEnabled = true, IsEnabled = false, Focusable = false };
     private readonly Slider _vol = new() { Minimum = 0, Maximum = 1, Width = 110, Focusable = false };
     private readonly Button _play;
@@ -137,29 +142,28 @@ public sealed class PlayerWindow : ThemedWindow
         right.Children.Add(header);
 
         // плеер
-        var card = new Border { CornerRadius = new CornerRadius(14), Padding = new Thickness(18, 14, 18, 12), BorderThickness = new Thickness(1) };
-        card.SetResourceReference(Border.BackgroundProperty, "PanelAlt");
+        var card = _card = new Border();
+        card.SetResourceReference(Border.CornerRadiusProperty, "CardRadius");
+        card.SetResourceReference(Border.BorderThicknessProperty, "CardBorderThickness");
         card.SetResourceReference(Border.BorderBrushProperty, "Border");
         var pg = new Grid();
         pg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         pg.ColumnDefinitions.Add(new ColumnDefinition());
         pg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        pg.RowDefinitions.Add(new RowDefinition());
-        pg.RowDefinitions.Add(new RowDefinition());
-        var transport = new StackPanel { Orientation = Orientation.Horizontal };
-        ButtonBase Tool(string icon, string tip, Action a)
+        for (int r = 0; r < 4; r++) pg.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var transport = _transport = new StackPanel { Orientation = Orientation.Horizontal };
+        Button Skip(string tip, Action a)
         {
-            var b = new Button { Style = (Style)FindResource("ToolBtn"), Width = 40, Height = 40, Content = Icons.Make(icon, 18), ToolTip = tip };
+            var b = new Button { ToolTip = tip, Focusable = false };
             b.Click += (_, _) => a();
             return b;
         }
-        transport.Children.Add(Tool("undo", "Предыдущий отрезок", () => Step(-1)));
-        _play = new Button { Style = (Style)FindResource("AccentButton"), Width = 56, Height = 50, Padding = new Thickness(0), Margin = new Thickness(6, 0, 6, 0), Content = Icons.Make("play", 24), ToolTip = "Воспроизвести / пауза (Пробел)", Focusable = false, IsEnabled = false };
+        transport.Children.Add(_prev = Skip("Предыдущий отрезок", () => Step(-1)));
+        _play = new Button { ToolTip = "Воспроизвести / пауза (Пробел)", Focusable = false, IsEnabled = false };
         _play.Click += (_, _) => TogglePlay();
         transport.Children.Add(_play);
-        transport.Children.Add(Tool("redo", "Следующий отрезок", () => Step(1)));
+        transport.Children.Add(_next = Skip("Следующий отрезок", () => Step(1)));
         pg.Children.Add(transport);
-        _seek.Margin = new Thickness(16, 0, 16, 0);
         _seek.VerticalAlignment = VerticalAlignment.Center;
         _seek.ValueChanged += (_, e) =>
         {
@@ -167,11 +171,13 @@ public sealed class PlayerWindow : ThemedWindow
             _mp.Position = TimeSpan.FromSeconds(e.NewValue);
             UpdateTime(e.NewValue);
         };
-        pg.Children.Add(_seek.At(0, 1));
+        pg.Children.Add(_seek);
         _time.FontFamily = (FontFamily)FindResource("MonoFont");
-        pg.Children.Add(_time.At(0, 2));
+        pg.Children.Add(_time);
+        _timeLeft.FontFamily = _time.FontFamily;
+        pg.Children.Add(_timeLeft);
 
-        var opts = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
+        var opts = _opts = new StackPanel { Orientation = Orientation.Horizontal };
         var volIcon = new ContentControl { Content = Icons.Make("volume", 17), Focusable = false, VerticalAlignment = VerticalAlignment.Center };
         volIcon.SetResourceReference(ForegroundProperty, "TextDim");
         opts.Children.Add(volIcon);
@@ -234,15 +240,15 @@ public sealed class PlayerWindow : ThemedWindow
         auto.Checked += (_, _) => App.Settings.AutoNext = true;
         auto.Unchecked += (_, _) => App.Settings.AutoNext = false;
         opts.Children.Add(auto);
-        Grid.SetRow(opts, 1);
-        Grid.SetColumnSpan(opts, 3);
         pg.Children.Add(opts);
         card.Child = pg;
         Grid.SetRow(card, 1);
         right.Children.Add(card);
 
         // текст
-        var textCard = new Border { CornerRadius = new CornerRadius(14), Padding = new Thickness(14, 10, 6, 10), Margin = new Thickness(0, 12, 0, 12), BorderThickness = new Thickness(1) };
+        var textCard = new Border { Padding = new Thickness(14, 10, 6, 10), Margin = new Thickness(0, 12, 0, 12) };
+        textCard.SetResourceReference(Border.CornerRadiusProperty, "CardRadius");
+        textCard.SetResourceReference(Border.BorderThicknessProperty, "CardBorderThickness");
         textCard.SetResourceReference(Border.BackgroundProperty, "InputBg");
         textCard.SetResourceReference(Border.BorderBrushProperty, "Border");
         var td = new DockPanel();
@@ -263,7 +269,9 @@ public sealed class PlayerWindow : ThemedWindow
         right.Children.Add(textCard);
 
         // ссылка
-        var linkCard = new Border { CornerRadius = new CornerRadius(14), Padding = new Thickness(16, 12, 16, 12), BorderThickness = new Thickness(1) };
+        var linkCard = new Border { Padding = new Thickness(16, 12, 16, 12) };
+        linkCard.SetResourceReference(Border.CornerRadiusProperty, "CardRadius");
+        linkCard.SetResourceReference(Border.BorderThicknessProperty, "CardBorderThickness");
         linkCard.SetResourceReference(Border.BackgroundProperty, "Panel");
         linkCard.SetResourceReference(Border.BorderBrushProperty, "Border");
         var lg = new Grid();
@@ -288,6 +296,7 @@ public sealed class PlayerWindow : ThemedWindow
 
         root.Children.Add(right.At(0, 1));
         Content = root;
+        ApplyLook();
 
         _mp.Volume = App.Settings.Volume;
         _mp.MediaOpened += (_, _) =>
@@ -609,7 +618,87 @@ public sealed class PlayerWindow : ThemedWindow
     private void SetPlaying(bool playing)
     {
         _playing = playing;
-        _play.Content = Icons.Make(playing ? "pause" : "play", 24);
+        _play.Content = Icons.Make(playing ? "pause" : "play", App.Settings.Look is "round" or "capsule" ? 28 : 24);
+    }
+
+    /// <summary>Вид кнопок: стили берутся из Looks/*.xaml, а где что стоит в карточке управления — решается здесь.</summary>
+    public void ApplyLook()
+    {
+        bool classic = App.Settings.Look == "classic", minimal = App.Settings.Look == "minimal";
+
+        void Dress(Button b, string style, double w = double.NaN, double h = double.NaN, Thickness? margin = null)
+        {
+            b.SetResourceReference(StyleProperty, style);
+            // в «Классике» размеры задаются здесь, в остальных видах — в самом стиле
+            if (double.IsNaN(w)) { b.ClearValue(WidthProperty); b.ClearValue(HeightProperty); b.ClearValue(MarginProperty); b.ClearValue(Control.PaddingProperty); }
+            else { b.Width = w; b.Height = h; b.Margin = margin ?? new Thickness(1, 0, 1, 0); }
+        }
+        if (classic)
+        {
+            Dress(_play, "AccentButton", 56, 50, new Thickness(6, 0, 6, 0));
+            _play.Padding = new Thickness(0);
+            Dress(_prev, "ToolBtn", 40, 40);
+            Dress(_next, "ToolBtn", 40, 40);
+        }
+        else
+        {
+            Dress(_play, "PlayButton");
+            Dress(_prev, "PrevButton");
+            Dress(_next, "NextButton");
+        }
+        double skip = minimal ? 20 : 22;
+        _prev.Content = Icons.Make(classic ? "undo" : "prev", classic ? 18 : skip);
+        _next.Content = Icons.Make(classic ? "redo" : "next", classic ? 18 : skip);
+        SetPlaying(_playing);
+
+        foreach (var (slider, style) in new[] { (_seek, "SeekSlider"), (_vol, "VolumeSlider") })
+            if (classic) slider.ClearValue(StyleProperty);
+            else slider.SetResourceReference(StyleProperty, style);
+
+        static void Put(UIElement el, int row, int col, int span = 1)
+        {
+            Grid.SetRow(el, row);
+            Grid.SetColumn(el, col);
+            Grid.SetColumnSpan(el, span);
+        }
+        if (classic)
+        {
+            // одна строка: кнопки, дорожка, время; ниже — настройки звука
+            Put(_transport, 0, 0);
+            _transport.HorizontalAlignment = HorizontalAlignment.Left;
+            _transport.Margin = new Thickness(0);
+            Put(_seek, 0, 1);
+            _seek.Margin = new Thickness(16, 0, 16, 0);
+            Put(_time, 0, 2);
+            _time.HorizontalAlignment = HorizontalAlignment.Left;
+            _timeLeft.Visibility = Visibility.Collapsed;
+            Put(_opts, 1, 0, 3);
+            _opts.HorizontalAlignment = HorizontalAlignment.Left;
+            _opts.Margin = new Thickness(0, 10, 0, 0);
+        }
+        else
+        {
+            // сверху дорожка во всю ширину с временем по краям, под ней кнопки по центру
+            Put(_seek, 0, 0, 3);
+            _seek.Margin = new Thickness(0);
+            Put(_timeLeft, 1, 0, 2);
+            _timeLeft.HorizontalAlignment = HorizontalAlignment.Left;
+            _timeLeft.Visibility = Visibility.Visible;
+            Put(_time, 1, 2);
+            _time.HorizontalAlignment = HorizontalAlignment.Right;
+            Put(_transport, 2, 0, 3);
+            _transport.HorizontalAlignment = HorizontalAlignment.Center;
+            _transport.Margin = new Thickness(0, 2, 0, 0);
+            Put(_opts, 3, 0, 3);
+            _opts.HorizontalAlignment = HorizontalAlignment.Center;
+            _opts.Margin = new Thickness(0, 14, 0, 0);
+        }
+
+        // карточка управления: в «Минимализме» без подложки
+        if (minimal) _card.Background = Brushes.Transparent;
+        else _card.SetResourceReference(Border.BackgroundProperty, "PanelAlt");
+        _card.Padding = minimal ? new Thickness(4, 6, 4, 6) : classic ? new Thickness(18, 14, 18, 12) : new Thickness(22, 14, 22, 16);
+        UpdateTime(_cur is null ? 0 : _mp.Position.TotalSeconds);
     }
 
     private void TogglePlay()
@@ -696,7 +785,11 @@ public sealed class PlayerWindow : ThemedWindow
         Highlight(pos);
     }
 
-    private void UpdateTime(double pos) => _time.Text = $"{Clock(pos)} / {Clock(_duration)}";
+    private void UpdateTime(double pos)
+    {
+        _timeLeft.Text = Clock(pos);
+        _time.Text = App.Settings.Look == "classic" ? $"{Clock(pos)} / {Clock(_duration)}" : Clock(_duration);
+    }
 
     private static string Clock(double sec)
     {
