@@ -153,6 +153,7 @@ public sealed class ExportDialog : ThemedWindow
     private readonly TextBlock _preview = Ui.Text("", 12.5, true);
     private readonly List<(CheckBox Box, Track Track)> _tracks = new();
     private readonly CheckBox _zip = new() { Content = "Один защищённый файл AudioMark (.amtrack): звук, текст и ссылка внутри" };
+    private readonly TextBlock _lock = Ui.Text("", 12, true);
     private readonly FragmentPreview? _fragPreview;
     private readonly PreviewHost? _host;
 
@@ -272,6 +273,15 @@ public sealed class ExportDialog : ThemedWindow
         _zip.Checked += (_, _) => Refresh();
         _zip.Unchecked += (_, _) => Refresh();
         body.Children.Add(_zip);
+        var lockRow = new DockPanel { Margin = new Thickness(27, 0, 0, 4) };
+        var lockBtn = Ui.Button("Пароль…", () => { new TrackPasswordDialog(this).ShowDialog(); Refresh(); });
+        lockRow.Children.Add(lockBtn.Dock(Dock.Right));
+        lockRow.Children.Add(_lock);
+        body.Children.Add(lockRow);
+        void ShowLock() => lockRow.Visibility = _zip.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        _zip.Checked += (_, _) => ShowLock();
+        _zip.Unchecked += (_, _) => ShowLock();
+        ShowLock();
         if (doc.State.Cues.Length == 0)
             body.Children.Add(Ui.Text("В проекте нет субтитров: текстовые файлы будут содержать только сведения о диапазоне.", 12, true));
 
@@ -318,7 +328,7 @@ public sealed class ExportDialog : ThemedWindow
 
     private TextOptions CurrentText() => new() { Txt = _txt.IsChecked == true, Srt = _srt.IsChecked == true, Vtt = _vtt.IsChecked == true, Zip = _zip.IsChecked == true };
 
-    private List<SavePlan> BuildPlans(bool validate)
+    private List<SavePlan> BuildPlans(bool validate, TrackKey? key = null)
     {
         var st = _doc.State;
         int R = _doc.SampleRate;
@@ -327,7 +337,7 @@ public sealed class ExportDialog : ThemedWindow
         var text = CurrentText();
         var plans = new List<SavePlan>();
         SavePlan Make(long a, long b, string name, int? no = null, int? total = null, string? prefix = null, bool range = true) =>
-            FragmentSaver.Plan(st, R, a, b, name, _doc.Title, ad, td, enc, text, _doc.SubtitleKind, no, total, prefix, range, _doc.SourceUrl);
+            FragmentSaver.Plan(st, R, a, b, name, _doc.Title, ad, td, enc, text, _doc.SubtitleKind, no, total, prefix, range, _doc.SourceUrl, key);
 
         if (_mode != ExportMode.Export)
         {
@@ -351,6 +361,7 @@ public sealed class ExportDialog : ThemedWindow
         if (_format is null) return;
         _trackList.IsEnabled = _scopeTracks.IsChecked == true;
         _format.UpdateEstimate();
+        _lock.Text = TrackPasswordStore.On ? "Файл будет закрыт паролем." : "Без пароля: файл откроется в любом «AudioMark Плеере».";
         var plans = BuildPlans(false);
         if (plans.Count == 0) { _preview.Text = "Нечего сохранять: укажите название или отметьте треки."; return; }
         var p = plans[0];
@@ -378,8 +389,14 @@ public sealed class ExportDialog : ThemedWindow
             Dialogs.Error(this, Title, "Не удалось сохранить исправления текста в проекте.");
             return;
         }
+        TrackKey? key = null;
+        if (_zip.IsChecked == true)
+        {
+            try { key = TrackPasswordStore.Key(); }
+            catch (InvalidOperationException ex) { Dialogs.Error(this, Title, ex.Message); return; }
+        }
         List<SavePlan> plans;
-        try { plans = BuildPlans(true); }
+        try { plans = BuildPlans(true, key); }
         catch (Exception ex) { Dialogs.Error(this, Title, "Некорректный путь: " + ex.Message); return; }
         if (plans.Count == 0) { Dialogs.Info(this, Title, "Не выбрано ни одного отрезка."); return; }
         var dup = plans.GroupBy(p => p.AudioPath, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);

@@ -46,11 +46,12 @@ public static class Player
         get { try { return Prepared && _mp is not null ? Math.Max(0, _mp.Duration) : 0; } catch (Java.Lang.IllegalStateException) { return 0; } }
     }
 
+    /// <summary>Очередь воспроизведения. Закрытые паролем отрезки в неё не входят: играть их нельзя.</summary>
     public static void SetQueue(List<MobileTrack> tracks)
     {
         var cur = Current;
-        Queue = tracks;
-        Index = cur is null ? -1 : tracks.FindIndex(t => t.Key == cur.Key);
+        Queue = tracks.Where(t => !t.Item.Locked).ToList();
+        Index = cur is null ? -1 : Queue.FindIndex(t => t.Key == cur.Key);
     }
 
     /// <summary>Открывает отрезок из очереди. Защищённый файл расшифровывается во временную папку приложения.</summary>

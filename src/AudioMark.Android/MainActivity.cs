@@ -39,6 +39,9 @@ public sealed class MainActivity : Activity
     private static bool _restored; // последний отрезок восстанавливается один раз за запуск
     private long _lastAutoSync = -60_000;
     private Action<string, string>? _fillCloud; // поля открытого окна «Облако»
+    private Action<string>? _fillPassword; // поле открытого окна «Пароль»
+    private string? _openAfterScan; // отрезок, который ждал пароля
+    private TextView? _updateBtn; // «Доступна версия…» над списком
     private string _status = "";
     private readonly Handler _ui = new(Looper.MainLooper!);
     private Java.Lang.Runnable? _tick;
@@ -61,14 +64,17 @@ public sealed class MainActivity : Activity
         base.OnCreate(savedInstanceState);
         _p = Palette.Find(Prefs.Theme(this));
         _look = Prefs.Look(this);
+        TrackPasswords.Set(Prefs.TrackPasswords(this));
         Player.SetSpeed(Prefs.Speed(this));
         Player.AutoNext = Prefs.AutoNext(this);
         Player.Changed += OnPlayerChanged;
+        PhoneUpdate.Changed += OnUpdateChanged;
         if (Build.VERSION.SdkInt >= BuildVersionCodes.Tiramisu && CheckSelfPermission(Android.Manifest.Permission.PostNotifications) != Permission.Granted)
             RequestPermissions([Android.Manifest.Permission.PostNotifications], 2);
         _all = Player.Queue;
         _playerScreen = Player.Current is not null && savedInstanceState?.GetBoolean("player") == true;
         Render();
+        KeepScreen(); // окно могло открыться заново, пока звук уже играет
         Rescan();
     }
 
@@ -87,6 +93,7 @@ public sealed class MainActivity : Activity
     protected override void OnDestroy()
     {
         Player.Changed -= OnPlayerChanged;
+        PhoneUpdate.Changed -= OnUpdateChanged;
         StopTick();
         base.OnDestroy();
     }
@@ -95,12 +102,20 @@ public sealed class MainActivity : Activity
     {
         base.OnResume();
         StartTick();
+        _ = PhoneUpdate.CheckQuietly(this);
         // при возвращении в приложение — тихо забрать новое с компьютера (не чаще раза в минуту)
         if (Prefs.CloudAuto(this) && Cloud.IsValidCode(Prefs.CloudCode(this)) && System.Environment.TickCount64 - _lastAutoSync > 60_000)
         {
             _lastAutoSync = System.Environment.TickCount64;
             _ = SyncCloud(quiet: true);
         }
+    }
+
+    private void OnUpdateChanged()
+    {
+        if (_playerScreen) return;
+        if (_updateBtn is not null && PhoneUpdate.Found is not null) _updateBtn.Text = PhoneUpdate.Status; // ход загрузки — без перерисовки экрана
+        else Render();
     }
 
     private async Task SyncCloud(bool quiet)
@@ -263,6 +278,13 @@ public sealed class MainActivity : Activity
                 Player.SetQueue(found);
                 _status = skipped > 0 ? $"Не удалось прочитать файлов: {skipped}" : "";
                 RestoreLast();
+                if (_openAfterScan is { } wanted && Player.Queue.FindIndex(t => t.Key == wanted) is >= 0 and var ready)
+                {
+                    _openAfterScan = null;
+                    Player.Open(this, ready, true);
+                    _playerScreen = true;
+                    Render();
+                }
                 if (!_playerScreen) Render();
                 if (_scanAgain) { _scanAgain = false; Rescan(); }
             });
@@ -272,7 +294,12 @@ public sealed class MainActivity : Activity
     protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
     {
         base.OnActivityResult(requestCode, resultCode, data);
-        if (requestCode == ScanCode && resultCode == Result.Ok && data?.GetStringExtra(ScanActivity.ResultText) is { } link) _ = Pair(link);
+        if (requestCode == ScanCode && resultCode == Result.Ok && data?.GetStringExtra(ScanActivity.ResultText) is { } link)
+        {
+            if (!TrackPassword.TryParseLink(link, out var password)) _ = Pair(link);
+            else if (_fillPassword is { } fill) fill(password);
+            else ShowPassword(null, password);
+        }
         if (requestCode != PickFolder || resultCode != Result.Ok || data?.Data is not { } uri) return;
         try { ContentResolver!.TakePersistableUriPermission(uri, ActivityFlags.GrantReadUriPermission); }
         catch (Java.Lang.SecurityException) { Toast.MakeText(this, "Android не дал доступ к этой папке.", ToastLength.Long)!.Show(); return; }
@@ -301,6 +328,87 @@ public sealed class MainActivity : Activity
                         Rescan();
                     })!.SetNegativeButton("Отмена", (_, _) => { })!.Show();
             })!.Show();
+    }
+
+    /// <summary>Ввод пароля к отрезкам. Подошедший пароль запоминается, отрезок <paramref name="track"/> сразу играет.</summary>
+    private void ShowPassword(MobileTrack? track, string? ready = null)
+    {
+        var closed = track is not null ? [track] : _all.Where(t => t.Item.Locked).ToList();
+        var box = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        box.SetPadding(Dp(22), Dp(6), Dp(22), Dp(6));
+        TextView Note(string text, float size)
+        {
+            var t = new TextView(this) { Text = text };
+            t.SetTextSize(ComplexUnitType.Sp, size);
+            box.AddView(t, Lp(Match, Wrap, 0, 0, Dp(8), 0, 0));
+            return t;
+        }
+        Note((track is null ? "" : $"Отрезок «{track.Item.Title}» закрыт паролем.\n") + "Вставьте пароль, который дал автор записи, или сканируйте QR-код. Пароль запомнится.", 14);
+        var status = Note("", 15);
+        status.Visibility = ViewStates.Gone;
+        var input = new EditText(this) { Hint = "Пароль", InputType = InputTypes.ClassText | InputTypes.TextFlagMultiLine | InputTypes.TextFlagNoSuggestions | InputTypes.TextVariationVisiblePassword };
+        box.AddView(input, Lp(Match, Wrap, 0, 0, Dp(6), 0, 0));
+        var scan = new Button(this) { Text = "Сканировать QR-код" };
+        box.AddView(scan, Lp(Match, Wrap, 0, 0, Dp(6), 0, 0));
+        var scroll = new ScrollView(this);
+        scroll.AddView(box);
+        var dialog = new AlertDialog.Builder(this).SetTitle("Пароль к отрезкам")!.SetView(scroll)!
+            .SetPositiveButton(closed.Count == 0 ? "Запомнить" : "Открыть", (_, _) => { })!.SetNegativeButton("Закрыть", (_, _) => { })!.Create()!;
+        void Say(string text)
+        {
+            status.Text = text;
+            status.Visibility = text.Length > 0 ? ViewStates.Visible : ViewStates.Gone;
+        }
+        async void Try()
+        {
+            string password = TrackPassword.Normalize(input.Text ?? "");
+            if (TrackPassword.Problem(password) is { } problem) { Say(problem); return; }
+            var button = dialog.GetButton((int)DialogButtonType.Positive)!;
+            button.Enabled = false;
+            Say("Проверяю…");
+            bool fits = closed.Count == 0 || await Task.Run(() => closed.Any(t => Opens(t, password)));
+            button.Enabled = true;
+            if (!fits) { Say("Пароль не подошёл. Проверьте, что он введён целиком: большие и маленькие буквы различаются."); return; }
+            Prefs.AddTrackPassword(this, password);
+            _openAfterScan = track?.Key;
+            if (dialog.IsShowing) dialog.Dismiss();
+            Toast.MakeText(this, "Пароль запомнен", ToastLength.Short)!.Show();
+            Rescan();
+        }
+        _fillPassword = p => { input.Text = p; Try(); };
+        dialog.DismissEvent += (_, _) => _fillPassword = null;
+        dialog.Window!.SetSoftInputMode(SoftInput.AdjustResize | SoftInput.StateHidden);
+        dialog.Show();
+        scan.Click += (_, _) => StartActivityForResult(new Intent(this, typeof(ScanActivity)), ScanCode);
+        dialog.GetButton((int)DialogButtonType.Positive)!.Click += (_, _) => Try(); // окно остаётся, пока пароль не подойдёт
+        if (ready is not null) _fillPassword(ready);
+    }
+
+    private bool Opens(MobileTrack track, string password)
+    {
+        try
+        {
+            using var s = ContentResolver!.OpenInputStream(track.Source)!;
+            return TrackPackage.Opens(s, password);
+        }
+        catch (Exception) { return false; } // файл удалён или недоступен
+    }
+
+    private void ForgetPasswords()
+    {
+        new AlertDialog.Builder(this).SetTitle("Забыть пароли?")!
+            .SetMessage("Отрезки с паролем снова закроются на этом устройстве. Чтобы открыть их, пароль понадобится ввести заново.")!
+            .SetPositiveButton("Забыть", (_, _) =>
+            {
+                Prefs.ForgetTrackPasswords(this);
+                Player.Pause();
+                if (Player.Current is { Protected: true })
+                {
+                    Player.Release();
+                    foreach (var f in new Java.IO.File(CacheDir, "audio").ListFiles() ?? []) f.Delete(); // расшифрованный звук
+                }
+                Rescan();
+            })!.SetNegativeButton("Отмена", (_, _) => { })!.Show();
     }
 
     private void ShowSettings()
@@ -338,9 +446,45 @@ public sealed class MainActivity : Activity
             Render(); // меняется сразу, экран виден за окном настроек
         };
         box.AddView(group);
-        new AlertDialog.Builder(this).SetTitle("Настройки")!.SetView(box)!
+
+        var passTitle = new TextView(this) { Text = "Пароли к отрезкам" };
+        passTitle.SetTextSize(ComplexUnitType.Sp, 14);
+        passTitle.SetTypeface(Typeface.DefaultBold, TypefaceStyle.Bold);
+        box.AddView(passTitle, Lp(Match, Wrap, 0, Dp(4), Dp(14), 0, Dp(2)));
+        var enter = new Button(this) { Text = "Ввести пароль" };
+        box.AddView(enter, Lp(Match, Wrap));
+        var forget = new Button(this) { Text = $"Забыть пароли ({TrackPasswords.All.Count})", Visibility = TrackPasswords.All.Count > 0 ? ViewStates.Visible : ViewStates.Gone };
+        box.AddView(forget, Lp(Match, Wrap));
+
+        var updTitle = new TextView(this) { Text = "Обновления" };
+        updTitle.SetTextSize(ComplexUnitType.Sp, 14);
+        updTitle.SetTypeface(Typeface.DefaultBold, TypefaceStyle.Bold);
+        box.AddView(updTitle, Lp(Match, Wrap, 0, Dp(4), Dp(14), 0, Dp(2)));
+        var updAuto = new CheckBox(this) { Text = "Сообщать о новой версии", Checked = Prefs.UpdateCheck(this) };
+        updAuto.SetTextSize(ComplexUnitType.Sp, 16);
+        updAuto.CheckedChange += (_, e) => Prefs.SetUpdateCheck(this, e.IsChecked);
+        box.AddView(updAuto, Lp(Match, Wrap));
+        var updCheck = new Button(this) { Text = "Проверить обновления" };
+        box.AddView(updCheck, Lp(Match, Wrap));
+        var updState = new TextView(this) { Text = $"Версия {PhoneUpdate.Current(this)}" };
+        updState.SetTextSize(ComplexUnitType.Sp, 13);
+        box.AddView(updState, Lp(Match, Wrap, 0, Dp(4), Dp(2), 0, Dp(8)));
+        var scroll = new ScrollView(this);
+        scroll.AddView(box);
+        var dialog = new AlertDialog.Builder(this).SetTitle("Настройки")!.SetView(scroll)!
             .SetNeutralButton("Оформление…", (_, _) => ChooseTheme())!
-            .SetPositiveButton("Готово", (_, _) => { })!.Show();
+            .SetPositiveButton("Готово", (_, _) => { })!.Create()!;
+        enter.Click += (_, _) => { dialog.Dismiss(); ShowPassword(null); };
+        forget.Click += (_, _) => { dialog.Dismiss(); ForgetPasswords(); };
+        updCheck.Click += async (_, _) =>
+        {
+            updCheck.Enabled = false;
+            updState.Text = "Проверяю…";
+            updState.Text = await PhoneUpdate.CheckAsync(this);
+            updCheck.Enabled = true;
+            if (PhoneUpdate.Found is not null && dialog.IsShowing) dialog.Dismiss(); // кнопка обновления — над списком
+        };
+        dialog.Show();
     }
 
     /// <summary>После запуска приложения открывает на паузе отрезок, который слушали последним.</summary>
@@ -448,6 +592,7 @@ public sealed class MainActivity : Activity
         }
         var root = new InsetLayout(this) { Orientation = Orientation.Vertical };
         root.SetBackgroundColor(new Color(_p.Bg));
+        _updateBtn = null;
         _text = null; _seek = null; _textKey = null; _shownWords = -1;
         _playBtn = null; _playIcon = null; _timeLeft = null; _iconPlaying = null;
         LinearLayout page = root;
@@ -506,6 +651,14 @@ public sealed class MainActivity : Activity
         search.SetPadding(Dp(14), Dp(11), Dp(14), Dp(11));
         root.AddView(search, Lp(Match, Wrap, 0, pad, Dp(6), pad, Dp(8)));
 
+        if (PhoneUpdate.Found is not null)
+        {
+            _updateBtn = Btn(PhoneUpdate.Status, () => _ = PhoneUpdate.InstallAsync(this), true, 14.5f);
+            root.AddView(_updateBtn, Lp(Match, Wrap, 0, pad, 0, pad, Dp(8)));
+        }
+        int closed = _all.Count(t => t.Item.Locked);
+        if (closed > 0) root.AddView(Btn($"Ввести пароль (закрыто отрезков: {closed})", () => ShowPassword(null), true, 14.5f), Lp(Match, Wrap, 0, pad, 0, pad, Dp(8)));
+
         var list = new ListView(this) { Divider = null, DividerHeight = 0 };
         list.Selector = new ColorDrawable(Color.Transparent);
         var empty = Label("", 15, _p.TextDim);
@@ -531,6 +684,7 @@ public sealed class MainActivity : Activity
         list.ItemClick += (_, e) =>
         {
             var t = _shown[e.Position];
+            if (t.Item.Locked) { ShowPassword(t); return; }
             int idx = Player.Queue.FindIndex(x => x.Key == t.Key);
             if (idx < 0) return;
             if (Player.Current?.Key != t.Key) Player.Open(this, idx, true);
@@ -605,7 +759,7 @@ public sealed class MainActivity : Activity
                 l.Ellipsize = TextUtils.TruncateAt.End;
                 card.AddView(l);
             }
-            string meta = string.Join("  ·  ", new[] { t.Item.Range, Clock(t.Item.DurationSec) }.Where(s => s.Length > 0));
+            string meta = t.Item.Locked ? "Закрыт паролем — нажмите, чтобы ввести" : string.Join("  ·  ", new[] { t.Item.Range, Clock(t.Item.DurationSec) }.Where(s => s.Length > 0));
             var m = a.Label(meta, 12.5f, a._p.TextDim);
             card.AddView(m);
             var wrap = new FrameLayout(a);
@@ -901,8 +1055,19 @@ public sealed class MainActivity : Activity
         }
     }
 
+    /// <summary>
+    /// Пока отрезок играет (и пока открывается следующий при «Играть подряд»), экран сам не гаснет.
+    /// Кнопка питания гасит его как обычно, звук при этом продолжается; на паузе экран снова гаснет сам.
+    /// </summary>
+    private void KeepScreen()
+    {
+        if (Player.Playing || Player.Starting) Window!.AddFlags(WindowManagerFlags.KeepScreenOn);
+        else Window!.ClearFlags(WindowManagerFlags.KeepScreenOn);
+    }
+
     private void OnPlayerChanged()
     {
+        KeepScreen();
         if (_playerScreen && Player.Current is null) { _playerScreen = false; Render(); return; }
         if (_playerScreen && Player.Current?.Key != _textKey && _textKey is not null) { Render(); return; } // включился следующий отрезок
         if (_playerScreen) Sync(); else Render();

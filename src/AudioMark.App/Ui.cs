@@ -38,6 +38,8 @@ public static class Icons
         ["pause"] = ("M6,4 H10 V20 H6 Z M14,4 H18 V20 H14 Z", true),
         ["prev"] = ("M5,5.5 H6.8 V18.5 H5 Z M19,5.5 L9.5,12 L19,18.5 Z", true),
         ["next"] = ("M17.2,5.5 H19 V18.5 H17.2 Z M5,5.5 L14.5,12 L5,18.5 Z", true),
+        ["left"] = ("M14.5,6 L8.5,12 L14.5,18", false),
+        ["right"] = ("M9.5,6 L15.5,12 L9.5,18", false),
         ["stop"] = ("M6,6 H18 V18 H6 Z", true),
         ["loop"] = ("M17,3 L20,6 L17,9 M4,11 V9 a3,3 0 0 1 3,-3 H20 M7,21 L4,18 L7,15 M20,13 V15 a3,3 0 0 1 -3,3 H4", false),
         ["playsel"] = ("M4,5 V19 M20,5 V19 M9,8 L16,12 L9,16 Z", false),

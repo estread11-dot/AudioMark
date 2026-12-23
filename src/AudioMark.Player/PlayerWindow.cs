@@ -21,7 +21,7 @@ public sealed class PlayerWindow : ThemedWindow
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private List<TrackItem> _all = new();
     private TrackItem? _cur;
-    private bool _playing, _updating, _scanning;
+    private bool _playing, _updating, _scanning, _scanAgain;
     private double _duration;
     private int _shownWords;
     // режим «голосовой движок»: текст отрезка читает синтезатор Windows вместо записи
@@ -44,6 +44,9 @@ public sealed class PlayerWindow : ThemedWindow
     private readonly TextBox _search = new() { Padding = new Thickness(10, 6, 10, 6) };
     private readonly TextBlock _count = Ui.Text("", 12, true);
     private readonly TextBlock _hint = Ui.Text("", 13, true);
+    private readonly PlayerUpdate _update = new();
+    private bool _relaunch; // «Установить сейчас»: после обновления плеер откроется снова
+    private readonly Button _unlock; // «Ввести пароль», пока есть закрытые отрезки
     private readonly TextBlock _title = Ui.Text("Выберите отрезок слева", 24, false, true);
     private readonly TextBlock _sub = Ui.Text("", 13, true);
     private readonly TextBlock _time = Ui.Text("00:00 / 00:00", 14);
@@ -113,18 +116,35 @@ public sealed class PlayerWindow : ThemedWindow
         CloudState();
         var settingsBtn = new Button { Content = Icons.Make("gear", 17), ToolTip = "Настройки", Width = 40, Padding = new Thickness(0), Margin = new Thickness(6, 0, 0, 0) };
         settingsBtn.Click += (_, _) => new SettingsDialog(this).ShowDialog();
+        System.Windows.Automation.AutomationProperties.SetName(settingsBtn, "Настройки"); // у кнопки только значок
         var cloudRow = new DockPanel { Margin = cloudBtn.Margin };
         cloudBtn.Margin = new Thickness(0);
         cloudRow.Children.Add(settingsBtn.Dock(Dock.Right));
         cloudRow.Children.Add(cloudBtn);
         ld.Children.Add(cloudRow.Dock(Dock.Bottom));
+        _unlock = new Button { Margin = new Thickness(0, 0, 6, 8), Visibility = Visibility.Collapsed };
+        _unlock.Click += (_, _) => AskPassword(null);
+        ld.Children.Add(_unlock.Dock(Dock.Top));
+        var updateBtn = Ui.Button("", OfferUpdate, true);
+        updateBtn.Margin = new Thickness(0, 0, 6, 8);
+        updateBtn.Visibility = Visibility.Collapsed;
+        ld.Children.Add(updateBtn.Dock(Dock.Top));
+        _update.Changed += () =>
+        {
+            updateBtn.Visibility = _update.Ready is null ? Visibility.Collapsed : Visibility.Visible;
+            updateBtn.Content = $"Доступна версия {_update.Ready?.Version} — установить";
+        };
         _hint.Margin = new Thickness(4, 8, 10, 0);
         _hint.Visibility = Visibility.Collapsed;
         ld.Children.Add(_hint.Dock(Dock.Top));
         ld.Children.Add(_list);
         left.Child = ld;
         root.Children.Add(left);
-        _list.SelectionChanged += (_, _) => { if (_list.SelectedItem is ListBoxItem { Tag: TrackItem t } && !ReferenceEquals(t, _cur)) _ = LoadTrackAsync(t, true); };
+        _list.SelectionChanged += (_, _) => { 
+            if (_list.SelectedItem is not ListBoxItem { Tag: TrackItem t } || ReferenceEquals(t, _cur)) return;
+            if (t.Locked) Dispatcher.BeginInvoke(() => AskPassword(t)); // окно открывается, когда список закончит выбор
+            else _ = LoadTrackAsync(t, true);
+        };
 
         // ---------- правая часть ----------
         var right = new Grid { Margin = new Thickness(22, 16, 22, 18) };
@@ -338,26 +358,48 @@ public sealed class PlayerWindow : ThemedWindow
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* файл ещё занят — удалится при следующем закрытии */ }
             if (WindowState == WindowState.Normal) { App.Settings.Width = Width; App.Settings.Height = Height; }
             App.Settings.Save();
+            _update.Launch(_relaunch);
         };
         Loaded += (_, _) =>
         {
             _ = RescanAsync();
             if (!App.Settings.Transient) _cloud.Apply(); // служебный запуск не открывает сеть
+            _ = _update.StartAsync();
         };
+    }
+
+    // ---------- обновление ----------
+
+    public Task<string> CheckUpdateAsync(IProgress<string> progress) => _update.CheckAsync(progress);
+
+    private void OfferUpdate()
+    {
+        if (_update.Ready is not { } info) return;
+        string notes = info.Notes.Length > 900 ? info.Notes[..900] + "…" : info.Notes;
+        int choice = Dialogs.Choose(this, "Доступно обновление", $"Версия {info.Version} скачана (у вас {PlayerUpdate.Current}).\n\n{notes}",
+            "Установить сейчас", "При закрытии плеера", "Не сейчас");
+        if (choice == 0) { _relaunch = true; Close(); }
+        else if (choice != 1) _update.Postpone();
     }
 
     // ---------- библиотека ----------
 
     private async Task RescanAsync()
     {
-        if (_scanning) return;
+        if (_scanning) { _scanAgain = true; return; }
         _scanning = true;
         _count.Text = "поиск…";
         try
         {
             var folders = App.Settings.Folders.ToList();
             var opened = _opened.ToList();
-            _all = await Task.Run(() => WithOpened(TrackLibrary.Scan(folders), opened));
+            do
+            {
+                _scanAgain = false; // пока шёл поиск, могли ввести пароль или сменить папки
+                _all = await Task.Run(() => WithOpened(TrackLibrary.Scan(folders), opened));
+                folders = App.Settings.Folders.ToList();
+                opened = _opened.ToList();
+            } while (_scanAgain);
         }
         catch (Exception ex) { SetStatus("Не удалось прочитать папки: " + ex.Message); }
         finally { _scanning = false; }
@@ -421,6 +463,7 @@ public sealed class PlayerWindow : ThemedWindow
             name.MaxHeight = 40;
             name.TextTrimming = TextTrimming.CharacterEllipsis;
             sp.Children.Add(name);
+            if (t.Locked) sp.Children.Add(Ui.Text("Закрыт паролем — нажмите, чтобы ввести", 12, true, false, false).Margin(0, 2, 0, 0));
             if (t.Lecture.Length > 0)
             {
                 var lec = Ui.Text(t.Lecture, 12, true, false, false);
@@ -430,12 +473,15 @@ public sealed class PlayerWindow : ThemedWindow
             var meta = Ui.Text((t.Range.Length > 0 ? t.Range + "  ·  " : "") + Clock(t.DurationSec) + (t.YoutubeUrl is null ? "" : "  ·  YouTube"), 11.5, true, false, false);
             meta.FontFamily = (FontFamily)FindResource("MonoFont");
             meta.TextTrimming = TextTrimming.CharacterEllipsis;
-            sp.Children.Add(meta.Margin(0, 3, 0, 0));
+            if (!t.Locked) sp.Children.Add(meta.Margin(0, 3, 0, 0));
             var item = new ListBoxItem { Content = sp, Tag = t, ToolTip = t.ZipEntry is null ? t.AudioPath : t.AudioPath + " (пакет)" };
             _list.Items.Add(item);
             if (ReferenceEquals(t, _cur)) item.IsSelected = true;
         }
         _count.Text = q.Length > 0 ? $"{shown.Count} из {_all.Count}" : $"{_all.Count}";
+        int locked = _all.Count(t => t.Locked);
+        _unlock.Content = $"Ввести пароль (закрыто отрезков: {locked})";
+        _unlock.Visibility = locked > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (_all.Count == 0)
         {
             _hint.Text = "Отрезков пока нет. Плеер показывает то, что экспортировано из AudioMark: звуковой файл и текстовый файл с тем же именем (или ZIP-пакет).\n\n" +
@@ -445,6 +491,52 @@ public sealed class PlayerWindow : ThemedWindow
         }
         else if (shown.Count == 0) { _hint.Text = "По этому запросу ничего не найдено."; _hint.Visibility = Visibility.Visible; }
         else _hint.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>Спрашивает пароль. После верного список перечитывается, а отрезок, на который нажали, сразу играет.</summary>
+    public void AskPassword(TrackItem? track, Window? over = null)
+    {
+        List<string> files = track is not null ? [track.AudioPath] : _all.Where(t => t.Locked).Select(t => t.AudioPath).ToList();
+        var dlg = new PasswordDialog(over ?? this, files, track?.Title);
+        dlg.ShowDialog();
+        if (dlg.Accepted)
+        {
+            if (track is not null) _pendingOpen = track.AudioPath;
+            _ = RescanAsync();
+        }
+        else if (track is not null) // выбор возвращается к тому, что играет
+            _list.SelectedItem = _list.Items.OfType<ListBoxItem>().FirstOrDefault(i => ReferenceEquals(i.Tag, _cur));
+    }
+
+    /// <summary>Забывает пароли: закрытые ими отрезки перестают открываться, расшифрованный звук удаляется с диска.</summary>
+    public async void ForgetPasswords()
+    {
+        PasswordStore.Forget();
+        await RescanAsync();
+        if (_cur is not null && _all.Any(t => t.Locked && SamePath(t.AudioPath, _cur.AudioPath))) ClearTrack();
+        ClearCache();
+    }
+
+    private void ClearTrack()
+    {
+        StopAll();
+        _mp.Close();
+        _cur = null;
+        _duration = 0;
+        _title.Text = "Выберите отрезок слева";
+        _sub.Text = _link.Text = "";
+        RebuildText();
+        UpdateTime(0);
+        foreach (var b in new[] { _play, _copyLink, _copyNow, _openLink, _copyText }) b.IsEnabled = false;
+        _seek.IsEnabled = false;
+    }
+
+    private static void ClearCache()
+    {
+        if (!Directory.Exists(PlayerSettings.CacheDir)) return;
+        foreach (var file in Directory.GetFiles(PlayerSettings.CacheDir))
+            try { File.Delete(file); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* этот звук ещё играет — удалится при закрытии */ }
     }
 
     private void ManageFolders()
@@ -726,6 +818,7 @@ public sealed class PlayerWindow : ThemedWindow
     private bool Step(int dir)
     {
         int i = _list.SelectedIndex + dir;
+        while (i >= 0 && i < _list.Items.Count && _list.Items[i] is ListBoxItem { Tag: TrackItem { Locked: true } }) i += dir; // закрытые паролем пропускаются
         if (_list.Items.Count == 0 || i < 0 || i >= _list.Items.Count) return false;
         _list.SelectedIndex = i;
         (_list.Items[i] as ListBoxItem)?.BringIntoView();
@@ -919,7 +1012,7 @@ public sealed class PlayerWindow : ThemedWindow
             _mp.IsMuted = true;
             _ttsMuted = true;
             for (int i = 0; i < 100 && (_scanning || _all.Count == 0); i++) await Task.Delay(100);
-            if (_list.SelectedItem is null && _list.Items.Count > 0) _list.SelectedIndex = _list.Items.Count - 1;
+            if (_list.SelectedItem is null) _list.SelectedItem = _list.Items.OfType<ListBoxItem>().LastOrDefault(i => i.Tag is TrackItem { Locked: false });
             await Task.Delay(3500);
             var root = (FrameworkElement)Content;
             var dv = new DrawingVisual();

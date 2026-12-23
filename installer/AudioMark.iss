@@ -1,7 +1,7 @@
 ﻿; Установщик редактора AudioMark (Inno Setup 6). Сборка: build.ps1
 ; Плеер ставится отдельно (AudioMarkPlayer.iss): каждый качает только то, что ему нужно.
 #ifndef AppVersion
-  #define AppVersion "1.7.0"
+  #define AppVersion "1.8.0"
 #endif
 
 [Setup]

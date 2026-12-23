@@ -35,6 +35,7 @@ public partial class App : Application
             Dialogs.Error(Current?.MainWindow, "Непредвиденная ошибка", a.Exception.Message);
         };
         Settings = PlayerSettings.Load();
+        PasswordStore.Load();
         // служебный запуск на тестовой библиотеке: папки заданы в командной строке, настройки пользователя не изменяются
         int fa = Array.IndexOf(e.Args, "--folders");
         if (fa >= 0 && fa + 1 < e.Args.Length)
@@ -76,14 +77,14 @@ public partial class App : Application
         // файл .amtrack от Windows (двойной щелчок или «Открыть с помощью»)
         string? file = e.Args.FirstOrDefault(a => TrackPackage.IsPackage(a) && File.Exists(a));
         if (file is not null) file = Path.GetFullPath(file);
-        var instance = new SingleInstance(Settings.Transient ? ".test" : "");
+        var instance = new SingleInstance(Settings.Transient || PlayerSettings.TestProfile is not null ? ".test" : "");
         if (file is not null && !instance.IsFirst && instance.Send(file)) { Shutdown(); return; }
         var w = new PlayerWindow();
         MainWindow = w;
         w.Show();
         if (file is not null) w.OpenFile(file);
         if (instance.IsFirst) instance.Listen(path => Dispatcher.BeginInvoke(() => w.OpenFile(path)));
-        if (!Settings.Transient) TrackFileType.Apply(Settings.OpenTrackFiles); // значок файлов .amtrack
+        if (!Settings.Transient && PlayerSettings.TestProfile is null) TrackFileType.Apply(Settings.OpenTrackFiles); // значок файлов .amtrack
         int shot = Array.IndexOf(e.Args, "--shot");
         if (shot >= 0 && shot + 1 < e.Args.Length) w.RunDevShot(e.Args[shot + 1]);
     }
@@ -127,23 +128,28 @@ public sealed class PlayerSettings
     public string CloudCode { get; set; } = "";
     /// <summary>Открывать ли файлы .amtrack двойным щелчком (значок у них есть всегда).</summary>
     public bool OpenTrackFiles { get; set; }
+    /// <summary>Проверять обновления на GitHub при запуске и устанавливать их при закрытии плеера.</summary>
+    public bool AutoUpdate { get; set; } = true;
 
     /// <summary>Настройки заданы для одного запуска и на диск не записываются.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool Transient { get; set; }
 
-    private static string Dir
+    /// <summary>Отдельная папка настроек для служебных проверок (переменная AUDIOMARK_PROFILE).</summary>
+    public static string? TestProfile => Environment.GetEnvironmentVariable("AUDIOMARK_PROFILE") is { Length: > 0 } p ? p : null;
+
+    public static string Dir
     {
         get
         {
-            var d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AudioMark");
+            var d = TestProfile ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AudioMark");
             Directory.CreateDirectory(d);
             return d;
         }
     }
 
     private static string FilePath => Path.Combine(Dir, "player.json");
-    public static string CacheDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AudioMark", "player-cache");
+    public static string CacheDir => TestProfile is { } test ? Path.Combine(test, "player-cache") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AudioMark", "player-cache");
 
     public static PlayerSettings Load()
     {

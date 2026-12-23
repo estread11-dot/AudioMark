@@ -10,7 +10,7 @@
     <RootNamespace>AudioMark.App</RootNamespace>
     <ApplicationIcon>..\..\assets\icon\AudioMark.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.7.0</Version>
+    <Version>1.8.0</Version>
     <Product>AudioMark</Product>
     <Description>Аудиоредактор для ручного монтажа лекций по звуковой волне и субтитрам</Description>
     <Copyright>AudioMark</Copyright>
@@ -24,6 +24,8 @@
     <AssemblyMetadata Include="BuildNumber" Value="$(BuildNumber)" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
     <PackageReference Include="NAudio.WinMM" Version="2.2.1" />
+    <!-- QR-код с паролем для телефона -->
+    <PackageReference Include="ZXing.Net" Version="0.16.11" />
     <ProjectReference Include="..\AudioMark.Core\AudioMark.Core.csproj" />
     <Resource Include="..\..\assets\icon\AudioMark.ico" Link="AudioMark.ico" />
   </ItemGroup>

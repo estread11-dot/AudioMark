@@ -39,6 +39,47 @@ public sealed class SettingsDialog : ThemedWindow
         };
         body.Children.Add(open);
         body.Children.Add(Ui.Text("Значок у этих файлов есть всегда. Пока галочка снята, они открываются только из самого плеера.", 12.5, true).Margin(28, 4, 0, 0));
+
+        body.Children.Add(Ui.Header("Пароли к отрезкам"));
+        var state = Ui.Text("", 13, true);
+        body.Children.Add(state);
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+        Button? forget = null;
+        var enter = Ui.Button("Ввести пароль…", () => { owner.AskPassword(null, this); Passwords(); });
+        enter.Margin = new Thickness(0);
+        row.Children.Add(enter);
+        forget = Ui.Button("Забыть пароли", () =>
+        {
+            if (!Dialogs.Confirm(this, "Забыть пароли?", "Отрезки с паролем снова закроются на этом компьютере. Сами файлы останутся на месте; чтобы открыть их, пароль понадобится ввести заново.", "Забыть")) return;
+            owner.ForgetPasswords();
+            Passwords();
+        });
+        row.Children.Add(forget);
+        body.Children.Add(row);
+        void Passwords()
+        {
+            int n = Core.TrackPasswords.All.Count;
+            state.Text = n == 0 ? "Паролей нет. Пароль нужен только для отрезков, которые автор закрыл." : $"Запомнено паролей: {n}. Отрезки с ними открываются сами.";
+            forget!.IsEnabled = n > 0;
+        }
+        Passwords();
+
+        body.Children.Add(Ui.Header("Обновления"));
+        var auto = new CheckBox { Content = "Обновлять автоматически", IsChecked = App.Settings.AutoUpdate, ToolTip = "Новая версия скачивается с GitHub и устанавливается, когда вы закрываете плеер" };
+        auto.Click += (_, _) => { App.Settings.AutoUpdate = auto.IsChecked == true; App.Settings.Save(); };
+        body.Children.Add(auto);
+        var version = Ui.Text($"Версия {PlayerUpdate.Current}.", 13, true);
+        body.Children.Add(version.Margin(0, 4, 0, 0));
+        Button? check = null;
+        check = Ui.Button("Проверить обновления", async () =>
+        {
+            check!.IsEnabled = false;
+            version.Text = await owner.CheckUpdateAsync(new Progress<string>(s => version.Text = s));
+            check.IsEnabled = true;
+        });
+        check.Margin = new Thickness(0, 8, 0, 0);
+        check.HorizontalAlignment = HorizontalAlignment.Left;
+        body.Children.Add(check);
         SetBody(body, Ui.Button("Готово", Close, true));
     }
 }

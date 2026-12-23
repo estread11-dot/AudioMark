@@ -59,7 +59,7 @@ public sealed class ScanActivity : Activity, ISurfaceHolderCallback, ImageReader
         root.AddView(_preview, new FrameLayout.LayoutParams(width, height, GravityFlags.Center));
 
         var overlay = new MainActivity.InsetLayout(this) { Orientation = Android.Widget.Orientation.Vertical };
-        _hint = new TextView(this) { Text = "Наведите камеру на QR-код в окне «Облако» на компьютере.", Gravity = GravityFlags.Center };
+        _hint = new TextView(this) { Text = "Наведите камеру на QR-код AudioMark на экране компьютера.", Gravity = GravityFlags.Center };
         _hint.SetTextSize(ComplexUnitType.Sp, 17);
         _hint.SetTextColor(Color.White);
         _hint.SetBackgroundColor(new Color(0, 0, 0, 170));
@@ -213,9 +213,9 @@ public sealed class ScanActivity : Activity, ISurfaceHolderCallback, ImageReader
             var found = _qr.decode(new BinaryBitmap(new HybridBinarizer(source)));
             _qr.reset();
             if (found?.Text is not { } text) return;
-            if (!Cloud.TryParsePairing(text, out _, out _))
+            if (!Cloud.TryParsePairing(text, out _, out _) && !TrackPassword.TryParseLink(text, out _))
             {
-                Say("Это другой QR-код. Нужен тот, что в окне «Облако» плеера AudioMark на компьютере.");
+                Say("Это другой QR-код. Нужен тот, что показывает AudioMark на компьютере: в окне «Облако» или в окне пароля.");
                 return;
             }
             _done = true;

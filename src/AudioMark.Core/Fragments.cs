@@ -125,6 +125,8 @@ public sealed class SavePlan
     public string? ZipPath { get; init; }
     /// <summary>Описание отрезка (track.json), которое кладётся в защищённый файл.</summary>
     public List<(string Name, string Content)> ZipEntries { get; init; } = new();
+    /// <summary>Ключ из пароля для защищённого файла; null — файл без пароля.</summary>
+    public TrackKey? Key { get; init; }
     /// <summary>Главный файл результата: защищённый файл отрезка или звуковой файл.</summary>
     public string ResultPath => ZipPath ?? AudioPath;
     public IEnumerable<string> AllPaths => ZipPath is not null ? [ZipPath] : TextFiles.Select(t => t.Path).Prepend(AudioPath);
@@ -136,7 +138,7 @@ public static class FragmentSaver
 {
     public static SavePlan Plan(EditState state, int sampleRate, long a, long b, string name, string lectureTitle,
         string audioDir, string textDir, EncodeSettings enc, TextOptions text, SubtitleKind kind,
-        int? trackNumber = null, int? trackTotal = null, string? filePrefix = null, bool includeRange = true, string? sourceUrl = null)
+        int? trackNumber = null, int? trackTotal = null, string? filePrefix = null, bool includeRange = true, string? sourceUrl = null, TrackKey? key = null)
     {
         a = Math.Max(0, a);
         b = Math.Min(state.Length, b);
@@ -158,6 +160,7 @@ public static class FragmentSaver
         {
             ZipPath = text.Zip ? Path.Combine(audioDir, baseName + TrackPackage.Extension) : null,
             ZipEntries = zipEntries,
+            Key = key,
             DisplayName = name,
             BaseName = baseName,
             // для защищённого файла звук кодируется во временный файл рядом и после упаковки удаляется
@@ -206,7 +209,7 @@ public static class FragmentSaver
                 created.Add(part);
                 created.Add(plan.ZipPath);
                 string json = plan.ZipEntries.First(z => z.Name == "track.json").Content;
-                await Task.Run(() => TrackPackage.Write(part, json, plan.AudioPath), ct).ConfigureAwait(false);
+                await Task.Run(() => TrackPackage.Write(part, json, plan.AudioPath, plan.Key), ct).ConfigureAwait(false);
                 File.Move(part, plan.ZipPath, true);
                 Exporter.TryDelete(plan.AudioPath);
             }

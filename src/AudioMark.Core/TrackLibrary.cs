@@ -42,6 +42,8 @@ public sealed class TrackItem
     /// <summary>Все файлы отрезка на диске (пакет или звук с текстом) — их забирает синхронизация.</summary>
     public List<string> Files { get; set; } = new();
     public string? ZipEntry { get; set; }
+    /// <summary>Файл закрыт паролем, который ещё не введён: известно только имя файла.</summary>
+    public bool Locked { get; set; }
     public string? YoutubeUrl { get; set; }
     /// <summary>Секунда оригинального ролика, с которой начинается отрезок; null — неизвестно или отрезок составной.</summary>
     public double? SourceStartSec { get; set; }
@@ -176,11 +178,19 @@ public static partial class TrackLibrary
             item.Modified = File.GetLastWriteTime(zipPath);
             return item;
         }
+        catch (TrackLockedException)
+        {
+            return LockedItem(zipPath, File.GetLastWriteTime(zipPath));
+        }
         catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or KeyNotFoundException or UnauthorizedAccessException)
         {
             return null;
         }
     }
+
+    /// <summary>Отрезок, для которого нужен пароль: в списке он виден по имени файла.</summary>
+    public static TrackItem LockedItem(string path, DateTime modified) =>
+        new() { Title = Path.GetFileNameWithoutExtension(path), AudioPath = path, Modified = modified, Locked = true };
 
     /// <summary>Отрезок из описания track.json (без привязки к файлу: путь к звуку задаёт вызывающий).</summary>
     public static TrackItem? FromTrackJson(string json, string fallbackTitle)
@@ -226,6 +236,7 @@ public static partial class TrackLibrary
     /// <summary>Достаёт звук из пакета во временную папку плеера (один раз) и возвращает путь к файлу.</summary>
     public static string ResolveAudio(TrackItem item, string cacheDir)
     {
+        if (item.Locked) throw new TrackLockedException();
         if (item.ZipEntry is null) return item.AudioPath;
         var fi = new FileInfo(item.AudioPath);
         string key = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes($"{fi.FullName}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}")), 0, 6);

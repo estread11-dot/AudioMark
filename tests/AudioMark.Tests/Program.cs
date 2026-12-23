@@ -409,6 +409,87 @@ Section("7в. Защищённый файл отрезка .amtrack: звук, �
     Check(pk.Rms[0].Length == pk.Min[0].Length && pk.Rms[0].Max() > 1000 && Enumerable.Range(0, pk.Rms[0].Length).All(i => pk.Rms[0][i] <= Math.Max(Math.Abs((int)pk.Min[0][i]), Math.Abs((int)pk.Max[0][i])) + 1) && pk.GlobalPeak > 5000, "В кеше волны есть слой средней громкости (не превышает пик)");
 }
 
+// ---------- 7в2 ----------
+Section("7в2. Пароль на .amtrack: без него файл не открывается, с ним — открывается полностью");
+{
+    string made = TrackPassword.New();
+    Check(made.Replace("-", "").Length == 30 && made != TrackPassword.New() && TrackPassword.Problem(made) is null && TrackPassword.Problem("коротко") is not null
+          && TrackPassword.Problem(new string('я', 200)) is null && TrackPassword.Problem(new string('я', 300)) is not null, "Создаётся случайный пароль из 30 знаков; годится и свой, до 256 знаков", made.Length.ToString());
+
+    string lockDir = Path.Combine(outDir, "С паролем"), copyDir = Path.Combine(outDir, "С паролем у слушателя");
+    const string own = "Мой длинный пароль ёй 2026";
+    var salt = TrackKey.NewSalt();
+    var swKey = Stopwatch.StartNew();
+    var key = TrackKey.Derive(own, salt);
+    long keyMs = swKey.ElapsedMilliseconds;
+    var plan = FragmentSaver.Plan(doc.State, R, 2000L * R, 2030L * R, "Секретный", doc.Title, lockDir, lockDir, enc, new TextOptions { Zip = true }, doc.SubtitleKind, key: key);
+    await FragmentSaver.SaveAsync(plan, doc.State, doc.Pcm, enc, null, null, default);
+    var openPlan = FragmentSaver.Plan(doc.State, R, 2000L * R, 2030L * R, "Обычный", doc.Title, lockDir, lockDir, enc, new TextOptions { Zip = true }, doc.SubtitleKind);
+    await FragmentSaver.SaveAsync(openPlan, doc.State, doc.Pcm, enc, null, null, default);
+    var bytes = File.ReadAllBytes(plan.ZipPath!);
+    string asText = Encoding.UTF8.GetString(bytes);
+    // ключ вычисляется здесь независимо от программы
+    var secretKey = System.Security.Cryptography.HKDF.Expand(System.Security.Cryptography.HashAlgorithmName.SHA256,
+        System.Security.Cryptography.Rfc2898DeriveBytes.Pbkdf2(own, salt, TrackKey.DefaultIterations, System.Security.Cryptography.HashAlgorithmName.SHA256, 32), 32, Encoding.ASCII.GetBytes("AudioMark.Track/v2/data"));
+    Check(asText.StartsWith("AMTRACK2") && !asText.Contains("Реплика") && !asText.Contains("Секретный") && !asText.Contains(own) && bytes.AsSpan().IndexOf(secretKey) < 0
+          && File.ReadAllBytes(openPlan.ZipPath!).AsSpan().StartsWith("AMTRACK1"u8), "В файле нет ни текста, ни пароля, ни ключа; без пароля формат прежний", $"ключ вычислен за {keyMs} мс");
+
+    TrackPasswords.Set([]);
+    bool locked = false, lockedAudio = false;
+    try { TrackPackage.ReadMeta(plan.ZipPath!); } catch (TrackLockedException) { locked = true; }
+    try { TrackPackage.ExtractAudio(plan.ZipPath!, Path.Combine(outDir, "не должно появиться.m4a")); } catch (TrackLockedException) { lockedAudio = true; }
+    var closed = TrackLibrary.Scan([lockDir]);
+    var secret = closed.Single(t => t.Locked);
+    bool noAudio = false;
+    try { TrackLibrary.ResolveAudio(secret, Path.Combine(outDir, "кеш паролей")); } catch (TrackLockedException) { noAudio = true; }
+    Check(locked && lockedAudio && noAudio && !File.Exists(Path.Combine(outDir, "не должно появиться.m4a")) && closed.Count == 2 && secret.Title.StartsWith("Секретный [") && secret.Cues.Count == 0 && secret.Files.Count == 1
+          && closed.Single(t => !t.Locked).Title == "Обычный", "Без пароля в списке видно только имя файла; текст и звук недоступны; обычные файлы открываются как раньше");
+
+    TrackPasswords.Set(["Мой длинный пароль ёй 2025"]);
+    Check(TrackLibrary.TryReadPackage(plan.ZipPath!) is { Locked: true } && !TrackPackage.Opens(plan.ZipPath!, "Мой длинный пароль ёй 2025") && TrackPackage.Opens(plan.ZipPath!, own), "Неверный пароль не подходит, верный — подходит");
+
+    // в сообщении пароль мог обрасти пробелами и переносом строки, а «ё» и «й» — прийти составными знаками
+    TrackPasswords.Set(["другой пароль", "  " + own.Normalize(NormalizationForm.FormD)[..12] + "\r\n" + own.Normalize(NormalizationForm.FormD)[12..] + "\n"]);
+    var opened = TrackLibrary.TryReadPackage(plan.ZipPath!);
+    string sound = opened is null ? "" : TrackLibrary.ResolveAudio(opened, Path.Combine(outDir, "кеш паролей"));
+    Check(opened is { Locked: false, Title: "Секретный", HasTimings: true } && Math.Abs((await MediaInfo.ProbeAsync(sound)).Duration - 30) < 0.1, "С паролем открываются название, текст и звук; лишние пробелы не мешают; можно хранить несколько паролей");
+
+    var foreign = (byte[])bytes.Clone();
+    foreign[8] ^= 1; // другое число повторов в заголовке
+    string foreignPath = Path.Combine(outDir, "чужой заголовок.amtrack");
+    File.WriteAllBytes(foreignPath, foreign);
+    var bad = (byte[])bytes.Clone();
+    bad[^50] ^= 0x55;
+    string badPath = Path.Combine(outDir, "испорчен с паролем.amtrack");
+    File.WriteAllBytes(badPath, bad);
+    bool badRejected = false;
+    try { TrackPackage.ExtractAudio(badPath, Path.Combine(outDir, "x.m4a")); } catch (InvalidDataException) { badRejected = true; }
+    var huge = (byte[])bytes.Clone();
+    BitConverter.GetBytes(int.MaxValue).CopyTo(huge, 8);
+    string hugePath = Path.Combine(outDir, "огромное число.amtrack");
+    File.WriteAllBytes(hugePath, huge);
+    var swHuge = Stopwatch.StartNew();
+    bool hugeRejected = TrackLibrary.TryReadPackage(hugePath) is null && swHuge.ElapsedMilliseconds < 500;
+    Check(TrackLibrary.TryReadPackage(foreignPath) is { Locked: true } && badRejected && hugeRejected, "Изменённые файлы отвергаются; файл с огромным числом повторов не вешает программу");
+
+    // «облако»: телефон получает файл, но без пароля не открывает
+    TrackPasswords.Set([]);
+    string cloudCode = Cloud.NewCode();
+    using (var srv = new CloudServer(() => TrackLibrary.Scan([lockDir]), cloudCode, port: 0, discoverable: false))
+    {
+        srv.Start();
+        var got = await CloudClient.SyncAsync(cloudCode, "127.0.0.1:" + srv.Port, copyDir, null, default, srv.Port);
+        bool stillLocked = TrackLibrary.Scan([copyDir]).Count(t => t.Locked) == 1;
+        TrackPasswords.Set([own]);
+        Check(got.Downloaded == 2 && stillLocked && TrackLibrary.Scan([copyDir]).All(t => !t.Locked), "Синхронизация переносит закрытый файл как есть; открывается он только с паролем", got.Downloaded.ToString());
+    }
+
+    string qr = TrackPassword.Link(own);
+    Check(TrackPassword.TryParseLink(qr, out var fromQr) && fromQr == own && !TrackPassword.TryParseLink(Cloud.PairingLink(cloudCode, []), out _) && !Cloud.TryParsePairing(qr, out _, out _)
+          && !TrackPassword.TryParseLink("audiomark://key?p=abc", out _), "QR-код передаёт пароль и не путается с QR-кодом облака");
+    TrackPasswords.Set([]);
+}
+
 // ---------- 7г ----------
 Section("7г. Разметка вопросов: подготовка текста и сборка отрезков (без вызова модели)");
 {
@@ -447,6 +528,12 @@ Section("7е. Автообновление: разбор ответа GitHub и 
     Check(Updater.ParseRelease(rel("v9.9.9", "https://github.com/someone-else/AudioMark/releases/download/v9.9.9/AudioMarkEditor-Setup.exe")) is null, "Установщик из чужого репозитория отвергается");
     Check(Updater.ParseRelease(rel("v9.9.9", good, draft: true)) is null && Updater.ParseRelease(rel("v9.9.9", good, pre: true)) is null && Updater.ParseRelease(rel("v9.9.9", good, name: "Other.exe")) is null && Updater.ParseRelease(rel("мусор", good)) is null,
         "Черновики, предварительные версии, релизы без установщика редактора и без номера версии пропускаются");
+    string playerUrl = good.Replace("AudioMarkEditor-Setup.exe", "AudioMarkPlayer-Setup.exe"), apkUrl = good.Replace("AudioMarkEditor-Setup.exe", "AudioMarkPlayer.apk");
+    var up = Updater.ParseRelease(rel("v9.9.9", playerUrl, name: "AudioMarkPlayer-Setup.exe"), Updater.PlayerAsset);
+    var ua = Updater.ParseRelease(rel("v9.9.9", apkUrl, name: "AudioMarkPlayer.apk"), Updater.AndroidAsset);
+    Check(up?.Url == playerUrl && ua?.Url == apkUrl && Updater.ParseRelease(rel("v9.9.9", good), Updater.PlayerAsset) is null && Updater.ParseRelease(rel("v9.9.9", good), Updater.AndroidAsset) is null
+          && Path.GetFileName(Updater.InstallerPath(u!)) == "AudioMarkEditor-Setup-9.9.9.exe" && Updater.InstallerPath(ua!, "x") == Path.Combine("x", "AudioMarkPlayer-9.9.9.apk"),
+        "Каждая программа берёт из релиза только свой файл: редактор, плеер Windows, приложение Android");
     Check(Updater.ParseVersion("v1.3.0") == new Version(1, 3, 0) && Updater.ParseVersion("1.2") == new Version(1, 2, 0) && new Version(1, 3, 0) > new Version(1, 2, 9) && !(new Version(1, 3, 0) > new Version(1, 3, 0)), "Сравнение версий: 1.3.0 новее 1.2.9 и не новее самой себя");
     string f = Path.Combine(outDir, "upd.bin");
     File.WriteAllText(f, "hello", new UTF8Encoding(false));

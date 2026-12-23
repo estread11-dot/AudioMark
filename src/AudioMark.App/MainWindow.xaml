@@ -72,7 +72,14 @@
             </Border>
         </Grid>
 
-        <ScrollBar x:Name="HScroll" Grid.Row="3" Orientation="Horizontal" Margin="8,5,8,3" SmallChange="1" />
+        <!-- Прокрутка: полоса и стрелки по краям, чтобы сдвинуться немного -->
+        <DockPanel Grid.Row="3" Margin="6,2,6,1">
+            <RepeatButton x:Name="ScrollLeft" DockPanel.Dock="Left" Style="{StaticResource ToolBtn}" Width="34" Height="24" Delay="350" Interval="90"
+                          ToolTip="Немного назад. Держите нажатой — лента поедет" AutomationProperties.Name="Прокрутить назад"/>
+            <RepeatButton x:Name="ScrollRight" DockPanel.Dock="Right" Style="{StaticResource ToolBtn}" Width="34" Height="24" Delay="350" Interval="90"
+                          ToolTip="Немного вперёд. Держите нажатой — лента поедет" AutomationProperties.Name="Прокрутить вперёд"/>
+            <ScrollBar x:Name="HScroll" Orientation="Horizontal" Margin="6,0" VerticalAlignment="Center" SmallChange="1"/>
+        </DockPanel>
 
         <!-- Текущая реплика -->
         <Border Grid.Row="4" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Border}" BorderThickness="0,1,0,0" Padding="14,8" MinHeight="58">

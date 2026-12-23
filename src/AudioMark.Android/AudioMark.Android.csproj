@@ -12,8 +12,9 @@
     <AssemblyName>AudioMarkPlayer</AssemblyName>
     <ApplicationId>io.github.audiomark.player</ApplicationId>
     <ApplicationTitle>AudioMark Плеер</ApplicationTitle>
-    <ApplicationVersion>3</ApplicationVersion>
-    <ApplicationDisplayVersion>1.2.0</ApplicationDisplayVersion>
+    <!-- номер версии общий у всех трёх программ и равен метке релиза: по нему приложение узнаёт об обновлении -->
+    <ApplicationVersion>4</ApplicationVersion>
+    <ApplicationDisplayVersion>1.8.0</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <RuntimeIdentifiers>android-arm64;android-x64</RuntimeIdentifiers>
     <!-- сборщику нужна Java 21; подходящая обычно лежит в папке .jdks (её ставят Android Studio и IDE JetBrains) -->

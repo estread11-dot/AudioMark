@@ -81,6 +81,10 @@ public partial class MainWindow : Window
         Timeline.TrackRenameRequested += RenameTrack;
         Timeline.ContextRequested += ShowContextMenu;
 
+        ScrollLeft.Content = Icons.Make("left", 17);
+        ScrollRight.Content = Icons.Make("right", 17);
+        ScrollLeft.Click += (_, _) => Timeline.ScrollBy(-Timeline.ActualWidth * 0.1);
+        ScrollRight.Click += (_, _) => Timeline.ScrollBy(Timeline.ActualWidth * 0.1);
         HScroll.ValueChanged += (_, e) => { if (!_updatingScroll) Timeline.SetView(e.NewValue, Timeline.Fpp); };
         VolumeSlider.Value = s.Volume;
         _player.Volume = (float)s.Volume;
@@ -234,6 +238,7 @@ public partial class MainWindow : Window
         Add("nextCue", "К следующей реплике", () => JumpCue(1), HasDocAny, null, null, null, (Key.Right, C));
 
         // Эффекты и справка
+        Add("trackPassword", "Пароль для файлов .amtrack…", () => new TrackPasswordDialog(this).ShowDialog());
         Add("effects", "Обработка звука…", ShowEffects, HasDoc, "effects", "Необязательная обработка: громкость, нормализация, фейды, шумоподавление, эквалайзер", null, (Key.F7, N));
         Add("help", "Инструкция", OpenManual, null, "info", null, null, (Key.F1, N));
         Add("journal", "Журнал операций…", ShowJournal, HasDoc);
@@ -249,7 +254,7 @@ public partial class MainWindow : Window
     {
         (string, string[])[] menus =
         [
-            ("_Файл", ["open", "openUrl", "importSubs", "setSourceUrl", "-", "save", "saveAs", "-", "saveFragment", "cutSave", "export", "player", "-", "#recent", "-", "close", "exit"]),
+            ("_Файл", ["open", "openUrl", "importSubs", "setSourceUrl", "-", "save", "saveAs", "-", "saveFragment", "cutSave", "export", "trackPassword", "player", "-", "#recent", "-", "close", "exit"]),
             ("_Правка", ["undo", "redo", "-", "cut", "copy", "paste", "delete", "split", "-", "markIn", "markOut", "selectAll", "selectNone", "selectCue", "goto", "copyLink", "-", "find", "findNext", "findPrev"]),
             ("_Субтитры", ["editText", "editCue", "addCue", "-", "nextReview", "prevReview", "-", "transcribe", "importSubs2", "fetchSubs", "offset", "-", "fontUp", "fontDown"]),
             ("_Отрезки", ["marker", "aiMark", "regionFromSel", "exportRegion", "-", "removeMarker", "renameTrack", "selectTrack", "-", "playTrackStart", "playTrackEnd", "prevTrack", "nextTrack", "-", "tracksPanel"]),
@@ -496,6 +501,8 @@ public partial class MainWindow : Window
         HScroll.SmallChange = view * 0.05;
         HScroll.Value = Timeline.ScrollFrames;
         _updatingScroll = false;
+        ScrollLeft.IsEnabled = Timeline.ScrollFrames > 0.5;
+        ScrollRight.IsEnabled = Timeline.ScrollFrames < HScroll.Maximum - 0.5 * Timeline.Fpp;
         double secPerScreen = view / _doc.SampleRate;
         ZoomInfo.Text = secPerScreen >= 120 ? $"на экране {secPerScreen / 60:0.#} мин" : secPerScreen >= 1 ? $"на экране {secPerScreen:0.#} с" : $"на экране {secPerScreen * 1000:0} мс";
     }

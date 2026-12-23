@@ -40,6 +40,40 @@ public partial class MainWindow
         dlg.Close();
     }
 
+    /// <summary>Курсор тащится за «домик» на линейке и за саму линию; протяжка в стороне по-прежнему выделяет.</summary>
+    private void CheckCursorDrag(Action<string> log)
+    {
+        long R = _doc!.SampleRate;
+        void Drag(double from, double to, double y)
+        {
+            Timeline.PointerDown(new Point(from, y), 1);
+            for (int i = 1; i <= 5; i++) Timeline.PointerMove(new Point(from + (to - from) * i / 5, y));
+            Timeline.PointerUp(new Point(to, y));
+        }
+        void Check(bool ok, string what) => log($"{(ok ? "OK" : "FAIL")}: {what}: курсор {TimeFmt.HmsMs(_doc!.ToSec(Timeline.CursorPos))}, на табло {TimeNow.Text}, выделение: {(Timeline.HasSelection ? SelLen.Text : "нет")}");
+        bool At(double x) => Math.Abs(Timeline.XOf(Timeline.CursorPos) - x) < 1.5 && !Timeline.HasSelection && TimeNow.Text == TimeFmt.HmsMs(_doc!.ToSec(Timeline.CursorPos));
+        Timeline.ZoomToRange(100 * R, 160 * R);
+        double wave = 130, ruler = 8;
+        Drag(300, 300, wave);
+        Check(At(300), "щелчок ставит курсор");
+        Drag(300, 520, wave);
+        Check(At(520), "линия перенесена мышью");
+        Drag(526, 700, ruler);
+        Check(At(700), "курсор перенесён за «домик» на линейке");
+        Drag(702, 702, wave);
+        Check(At(702), "щелчок по самой линии работает как обычный щелчок");
+        Drag(400, 600, wave);
+        Check(Timeline.HasSelection && Math.Abs(Timeline.XOf(Timeline.SelStart) - 400) < 1.5 && Math.Abs(Timeline.XOf(Timeline.SelEnd) - 600) < 1.5, "протяжка в стороне выделяет участок");
+        Drag(400, 350, wave);
+        Check(Timeline.HasSelection && Math.Abs(Timeline.XOf(Timeline.SelStart) - 350) < 1.5, "край выделения важнее курсора, который стоит на нём");
+        double before = Timeline.ScrollFrames;
+        ScrollRight.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        double after = Timeline.ScrollFrames;
+        ScrollLeft.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        log($"{(Math.Abs(after - before - Timeline.ViewFrames * 0.1) < 2 && Math.Abs(Timeline.ScrollFrames - before) < 2 ? "OK" : "FAIL")}: стрелки сдвигают ленту на десятую часть экрана вперёд и назад");
+        Timeline.ClearSelection();
+    }
+
     public async Task RunDevScenario(string dir)
     {
         Directory.CreateDirectory(dir);
@@ -72,6 +106,8 @@ public partial class MainWindow
                 worst = Math.Max(worst, sw.Elapsed.TotalMilliseconds - t0);
             }
             Log($"OK: 200 шагов масштаба/прокрутки за {sw.ElapsedMilliseconds} мс, худший шаг {worst:0.0} мс");
+
+            CheckCursorDrag(Log);
 
             double keepSub = Timeline.UserSubHeight;
             Timeline.ZoomToRange(2826L * R, 2866L * R);

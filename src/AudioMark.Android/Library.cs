@@ -44,6 +44,26 @@ public static class Prefs
     public static bool AutoNext(Context c) => P(c).GetBoolean("autoNext", false);
     public static void SetAutoNext(Context c, bool v) => P(c).Edit()!.PutBoolean("autoNext", v)!.Apply();
 
+    public static bool UpdateCheck(Context c) => P(c).GetBoolean("updateCheck", true);
+    public static void SetUpdateCheck(Context c, bool v) => P(c).Edit()!.PutBoolean("updateCheck", v)!.Apply();
+    public static long UpdateCheckedAt(Context c) => P(c).GetLong("updateCheckedAt", 0);
+    public static void SetUpdateCheckedAt(Context c, long v) => P(c).Edit()!.PutLong("updateCheckedAt", v)!.Apply();
+
+    /// <summary>Введённые пароли к файлам .amtrack (в закрытой памяти приложения, в резервные копии не попадают).</summary>
+    public static string[] TrackPasswords(Context c) => (P(c).GetString("trackPasswords", "") ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+    public static void AddTrackPassword(Context c, string password)
+    {
+        Core.TrackPasswords.Set(Core.TrackPasswords.All.Append(password));
+        P(c).Edit()!.PutString("trackPasswords", string.Join('\n', Core.TrackPasswords.All))!.Apply();
+    }
+
+    public static void ForgetTrackPasswords(Context c)
+    {
+        Core.TrackPasswords.Set([]);
+        P(c).Edit()!.Remove("trackPasswords")!.Apply();
+    }
+
     public static string CloudCode(Context c) => P(c).GetString("cloudCode", "") ?? "";
     public static void SetCloudCode(Context c, string v) => P(c).Edit()!.PutString("cloudCode", v)!.Apply();
     public static string CloudAddress(Context c) => P(c).GetString("cloudAddress", "") ?? "";
@@ -115,6 +135,11 @@ public static class Library
                 item.AudioPath = d.Name;
                 item.Modified = DateTimeOffset.FromUnixTimeMilliseconds(d.Modified).LocalDateTime;
                 result.Add(new MobileTrack { Item = item, Source = d.Uri, Protected = true });
+                seen.Add(stem);
+            }
+            catch (TrackLockedException)
+            {
+                result.Add(new MobileTrack { Item = TrackLibrary.LockedItem(d.Name, DateTimeOffset.FromUnixTimeMilliseconds(d.Modified).LocalDateTime), Source = d.Uri, Protected = true });
                 seen.Add(stem);
             }
             catch (Exception) { skipped++; }

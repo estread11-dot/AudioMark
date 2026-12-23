@@ -55,7 +55,7 @@ public sealed class TimelineView : FrameworkElement
     private readonly Typeface _typeface = new(new FontFamily("Segoe UI Variable Text, Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
     private readonly Typeface _typefaceBold = new(new FontFamily("Segoe UI Variable Text, Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
 
-    private enum Drag { None, Select, EdgeL, EdgeR, Marker, ZoomRect, Splitter, MarkIn }
+    private enum Drag { None, Select, EdgeL, EdgeR, Marker, ZoomRect, Splitter, MarkIn, Cursor }
     private Drag _drag;
     private long _anchor;
     private double _downX, _lastX;
@@ -409,9 +409,12 @@ public sealed class TimelineView : FrameworkElement
             var tri = new StreamGeometry();
             using (var g = tri.Open())
             {
-                g.BeginFigure(new Point(x - 6, 0), true, true);
-                g.LineTo(new Point(x + 6, 0), true, false);
-                g.LineTo(new Point(x, 9), true, false);
+                // «домик», за который курсор можно взять мышью
+                g.BeginFigure(new Point(x - 7, 0), true, true);
+                g.LineTo(new Point(x + 7, 0), true, false);
+                g.LineTo(new Point(x + 7, 8), true, false);
+                g.LineTo(new Point(x, 15), true, false);
+                g.LineTo(new Point(x - 7, 8), true, false);
             }
             dc.DrawGeometry(_cursorBrush, null, tri);
         }
@@ -662,19 +665,37 @@ public sealed class TimelineView : FrameworkElement
 
     private bool NearEdge(double x, long frame) => Math.Abs(XOf(frame) - x) <= 5;
 
+    /// <summary>
+    /// Мышь на линии курсора (или воспроизведения), и её можно тащить. На линейке берётся с запасом — там «домик»;
+    /// края выделения, метки и реплики под мышью важнее.
+    /// </summary>
+    private bool OnCursorLine(Point p, TimelineHit hit)
+    {
+        if (_tool != TimelineTool.Select || hit.Marker is not null || hit.Cue is not null) return false;
+        bool ruler = hit.Zone == TimelineZone.Ruler;
+        if (!ruler && HasSelection && (NearEdge(p.X, _selStart) || NearEdge(p.X, _selEnd))) return false;
+        double reach = ruler ? 9 : 4;
+        return Math.Abs(XOf(_cursor) - p.X) <= reach || (_playPos >= 0 && Math.Abs(XOf(_playPos) - p.X) <= reach);
+    }
+
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
         Focus();
         if (State is null) return;
-        var p = e.GetPosition(this);
+        e.Handled = true;
+        PointerDown(e.GetPosition(this), e.ClickCount);
+    }
+
+    // нажатие, движение и отпускание отделены от событий мыши, чтобы их выполнял и самотест (MainWindow.Dev.cs)
+    internal void PointerDown(Point p, int clicks)
+    {
         var hit = HitTestAt(p);
         _downX = _lastX = p.X;
         _moved = false;
-        e.Handled = true;
 
         if (Math.Abs(p.Y - SubTop) <= 5)
         {
-            if (e.ClickCount == 2) { UserSubHeight = -1; SubHeightChanged?.Invoke(); return; }
+            if (clicks == 2) { UserSubHeight = -1; SubHeightChanged?.Invoke(); return; }
             _drag = Drag.Splitter;
             CaptureMouse();
             return;
@@ -689,11 +710,20 @@ public sealed class TimelineView : FrameworkElement
             return;
         }
 
+        if (!Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) && OnCursorLine(p, hit))
+        {
+            _drag = Drag.Cursor;
+            _anchor = hit.Frame;
+            CaptureMouse();
+            _autoScroll.Start();
+            return;
+        }
+
         if (hit.Zone == TimelineZone.Markers)
         {
             if (hit.Marker is not null)
             {
-                if (e.ClickCount == 2) { TrackRenameRequested?.Invoke(hit.Marker.Id); return; }
+                if (clicks == 2) { TrackRenameRequested?.Invoke(hit.Marker.Id); return; }
                 if (hit.MarkerEdge == 0) { RegionClicked?.Invoke(hit.Marker); return; }
                 _drag = Drag.Marker;
                 _dragMarkerId = hit.Marker.Id;
@@ -705,7 +735,7 @@ public sealed class TimelineView : FrameworkElement
         }
         if (hit.Zone == TimelineZone.Subs && hit.Cue is not null && _tool == TimelineTool.Select)
         {
-            if (e.ClickCount == 2) { CueEditRequested?.Invoke(hit.Cue); return; }
+            if (clicks == 2) { CueEditRequested?.Invoke(hit.Cue); return; }
             if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) SetSelection(hit.Cue.Start, hit.Cue.End);
             else if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)) SetSelection(Math.Min(HasSelection ? _selStart : _cursor, hit.Cue.Start), Math.Max(HasSelection ? _selEnd : _cursor, hit.Cue.End));
             else
@@ -746,8 +776,11 @@ public sealed class TimelineView : FrameworkElement
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
-        if (State is null) return;
-        var p = e.GetPosition(this);
+        if (State is not null) PointerMove(e.GetPosition(this));
+    }
+
+    internal void PointerMove(Point p)
+    {
         _lastX = p.X;
         if (_drag == Drag.Splitter)
         {
@@ -763,6 +796,7 @@ public sealed class TimelineView : FrameworkElement
             {
                 var hit = HitTestAt(p);
                 if (_markIn >= 0 && hit.Zone != TimelineZone.Ruler && NearEdge(p.X, _markIn)) { Cursor = Cursors.SizeWE; return; }
+                if (OnCursorLine(p, hit)) { Cursor = Cursors.SizeWE; return; }
                 Cursor = hit.Zone == TimelineZone.Markers ? (hit.Marker is null ? Cursors.Arrow : hit.MarkerEdge != 0 ? Cursors.SizeWE : Cursors.Hand)
                     : HasSelection && hit.Zone != TimelineZone.Ruler && (NearEdge(p.X, _selStart) || NearEdge(p.X, _selEnd)) ? Cursors.SizeWE
                     : hit.Zone == TimelineZone.Subs && hit.Cue is not null ? Cursors.Hand : Cursors.IBeam;
@@ -795,6 +829,9 @@ public sealed class TimelineView : FrameworkElement
                 InvalidateVisual();
                 MarkInMoved?.Invoke(_markIn);
                 break;
+            case Drag.Cursor when _moved:
+                SetCursor(f, true, false);
+                break;
         }
     }
 
@@ -810,12 +847,16 @@ public sealed class TimelineView : FrameworkElement
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
+        PointerUp(e.GetPosition(this));
+    }
+
+    internal void PointerUp(Point p)
+    {
         var drag = _drag;
         _drag = Drag.None;
         _autoScroll.Stop();
         if (IsMouseCaptured) ReleaseMouseCapture();
         if (State is null) return;
-        var p = e.GetPosition(this);
         switch (drag)
         {
             case Drag.Splitter:
@@ -823,6 +864,10 @@ public sealed class TimelineView : FrameworkElement
                 InvalidateVisual();
                 SubHeightChanged?.Invoke();
                 break;
+            case Drag.Cursor when _moved:
+                UserSeek?.Invoke(_cursor); // если звук играет, он продолжится с нового места
+                break;
+            case Drag.Cursor:
             case Drag.Select when !_moved:
                 SetCursor(_anchor, true, false);
                 UserSeek?.Invoke(_anchor);

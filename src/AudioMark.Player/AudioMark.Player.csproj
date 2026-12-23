@@ -14,7 +14,7 @@
     <RootNamespace>AudioMark.App</RootNamespace>
     <ApplicationIcon>..\..\assets\icon\AudioMark.ico</ApplicationIcon>
     <ApplicationManifest>..\AudioMark.App\app.manifest</ApplicationManifest>
-    <Version>1.3.0</Version>
+    <Version>1.8.0</Version>
     <Product>AudioMark Плеер</Product>
     <SatelliteResourceLanguages>ru</SatelliteResourceLanguages>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
@@ -23,6 +23,8 @@
     <ProjectReference Include="..\AudioMark.Core\AudioMark.Core.csproj" />
     <Page Include="..\AudioMark.App\Themes\*.xaml" Link="Themes\%(Filename)%(Extension)" />
     <Compile Include="..\AudioMark.App\Ui.cs" Link="Ui.cs" />
+    <Compile Include="..\AudioMark.App\Qr.cs" Link="Qr.cs" />
+    <Compile Include="..\AudioMark.App\Secret.cs" Link="Secret.cs" />
     <Resource Include="..\..\assets\icon\AudioMark.ico" Link="AudioMark.ico" />
     <!-- значок файлов .amtrack в Проводнике: лежит рядом с программой -->
     <None Include="..\..\assets\icon\amtrack.ico" Link="amtrack.ico" CopyToOutputDirectory="PreserveNewest" />

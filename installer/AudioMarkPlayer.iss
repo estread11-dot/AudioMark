@@ -1,7 +1,7 @@
 ﻿; Установщик «AudioMark Плеер» (Inno Setup 6). Сборка: build.ps1
 ; Отдельная программа со своим идентификатором: ставится и удаляется независимо от AudioMark.
 #ifndef AppVersion
-  #define AppVersion "1.3.0"
+  #define AppVersion "1.8.0"
 #endif
 
 [Setup]
@@ -61,12 +61,19 @@ Name: "{autodesktop}\AudioMark Плеер"; Filename: "{app}\AudioMarkPlayer.exe
 
 [Run]
 Filename: "{app}\AudioMarkPlayer.exe"; Description: "Запустить AudioMark Плеер"; Flags: nowait postinstall skipifsilent
+; после обновления «Установить сейчас» плеер запускается снова (установщик вызван с /RELAUNCH=1)
+Filename: "{app}\AudioMarkPlayer.exe"; Flags: nowait; Check: WantsRelaunch
 
 [UninstallDelete]
 ; Удаляется только временная папка плеера. Отрезки, настройки и скачанные голоса не затрагиваются.
 Type: filesandordirs; Name: "{localappdata}\AudioMark\player-cache"
 
 [Code]
+function WantsRelaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if CurPageID = wpFinished then

@@ -122,7 +122,9 @@ public sealed class AppSettings
     {
         get
         {
-            var d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AudioMark");
+            // AUDIOMARK_PROFILE — отдельная папка настроек для служебных проверок
+            var d = Environment.GetEnvironmentVariable("AUDIOMARK_PROFILE") is { Length: > 0 } test ? test
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AudioMark");
             Directory.CreateDirectory(d);
             return d;
         }
