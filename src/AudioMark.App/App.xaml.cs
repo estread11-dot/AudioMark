@@ -29,6 +29,16 @@ public partial class App : Application
         Settings = AppSettings.Load();
         Settings.ApplyYoutubeAuth();
         ApplyTheme(Settings.Theme, false);
+        PasswordStore.Dir = AppSettings.Dir;
+        PasswordStore.Load();
+        if (!AppSettings.IsTest) TrackFileType.ApplyEditor(Settings.OpenTrackFiles, IsInstalled);
+        // двойной щелчок по готовому отрезку: только его окно, без главного — открытая рядом лекция не затрагивается
+        if (e.Args.FirstOrDefault(a => TrackPackage.IsPackage(a) && File.Exists(a)) is { } track)
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            _ = OpenTrackOnly(track);
+            return;
+        }
         var w = new MainWindow();
         MainWindow = w;
         w.Show();
@@ -42,6 +52,13 @@ public partial class App : Application
         }
     }
 
+    private async Task OpenTrackOnly(string path)
+    {
+        try { await TrackWindow.OpenAsync(null, path); }
+        catch (Exception ex) { ReportError(ex); }
+        finally { Shutdown(); }
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         YoutubeAuthStore.CleanupTemp();
@@ -51,12 +68,17 @@ public partial class App : Application
     private void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         e.Handled = true;
+        ReportError(e.Exception);
+    }
+
+    private static void ReportError(Exception ex)
+    {
         try
         {
-            File.AppendAllText(Path.Combine(AppSettings.Dir, "errors.log"), $"{DateTime.Now:u}\n{e.Exception}\n\n");
+            File.AppendAllText(Path.Combine(AppSettings.Dir, "errors.log"), $"{DateTime.Now:u}\n{ex}\n\n");
         }
         catch { /* журнал недоступен */ }
-        Dialogs.Error(Current?.MainWindow, "Непредвиденная ошибка", e.Exception.Message + "\n\nРабота продолжается; рекомендуется сохранить проект.");
+        Dialogs.Error(Current?.MainWindow, "Непредвиденная ошибка", ex.Message + "\n\nРабота продолжается; рекомендуется сохранить проект.");
     }
 
     /// <summary>Темы оформления: ключ, название в меню.</summary>
@@ -102,6 +124,10 @@ public sealed class AppSettings
     public string? SpeechEngine { get; set; }
     /// <summary>Проверять обновления на GitHub при запуске и устанавливать их при закрытии программы.</summary>
     public bool AutoUpdate { get; set; } = true;
+    /// <summary>Метку, поставленную во время прослушивания, переносить в паузу, которая только что прозвучала.</summary>
+    public bool MarkInPause { get; set; } = true;
+    /// <summary>Открывать файлы .amtrack двойным щелчком в редакторе.</summary>
+    public bool OpenTrackFiles { get; set; } = true;
 
     /// <param name="forUse">true — перед загрузкой: для входа в окне программы создаётся временный файл (удаляйте через YoutubeAuthStore.CleanupTemp).</param>
     public void ApplyYoutubeAuth(bool forUse = false)
@@ -129,6 +155,9 @@ public sealed class AppSettings
             return d;
         }
     }
+
+    /// <summary>Служебная проверка: записи Windows о типах файлов не трогаются.</summary>
+    public static bool IsTest => Environment.GetEnvironmentVariable("AUDIOMARK_PROFILE") is { Length: > 0 };
 
     private static string FilePath => Path.Combine(Dir, "settings.json");
 

@@ -108,7 +108,7 @@
                     <Slider x:Name="VolumeSlider" Width="110" Minimum="0" Maximum="1" Value="1" Margin="8,0,0,0" Focusable="False" ToolTip="Громкость прослушивания (не влияет на экспорт)"/>
                 </StackPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,28,0">
-                    <TextBlock Text="Выделение" Foreground="{DynamicResource Selection}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <TextBlock x:Name="SelLabel" Text="Выделение" Foreground="{DynamicResource Selection}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
                     <TextBlock Text="от" Foreground="{DynamicResource TextDim}" VerticalAlignment="Center" Margin="0,0,6,0"/>
                     <TextBox x:Name="SelStartBox" Width="142" FontFamily="{StaticResource MonoFont}" ToolTip="Начало выделения. Введите время и нажмите Enter"/>
                     <TextBlock Text="до" Foreground="{DynamicResource TextDim}" VerticalAlignment="Center" Margin="10,0,6,0"/>

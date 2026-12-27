@@ -171,7 +171,8 @@ public static class EditEngine
     public static EditState AddRegions(EditState s, IEnumerable<AiSegment> segments, bool replaceExisting)
     {
         int next = s.NextId;
-        var list = replaceExisting ? new List<Marker>() : s.Markers.ToList();
+        // следы уже экспортированных отрезков остаются при любой новой разметке
+        var list = s.Markers.Where(m => m.Done || !replaceExisting).ToList();
         foreach (var g in segments)
         {
             long a = Math.Clamp(g.Start, 0, s.Length), b = Math.Clamp(g.End, 0, s.Length);
@@ -210,6 +211,24 @@ public static class EditEngine
         for (int i = 0; i < old.Count; i++)
             result.Add(old[i] with { End = i + 1 < old.Count ? old[i + 1].Pos : length });
         return (result.OrderBy(m => m.Pos).ToList(), nextId);
+    }
+
+    /// <summary>Ставит отрезку новые границы.</summary>
+    public static EditState SetRegion(EditState s, int id, long a, long b) =>
+        b <= a ? s : s.With(markers: s.Markers.Select(m => m.Id == id ? m with { Pos = Math.Clamp(a, 0, s.Length), End = Math.Clamp(b, 0, s.Length) } : m).OrderBy(m => m.Pos).ToImmutableArray());
+
+    /// <summary>
+    /// Отмечает участок экспортированным: на шкале остаётся его след. Если отрезок уже был в списке (id) или такой же
+    /// след уже есть, обновляется он, а не добавляется второй.
+    /// </summary>
+    public static EditState MarkExported(EditState s, int? id, long a, long b, string name, IReadOnlyList<string> files)
+    {
+        a = Math.Clamp(a, 0, s.Length);
+        b = Math.Clamp(b, 0, s.Length);
+        if (b <= a) return s;
+        var old = s.Markers.FirstOrDefault(m => m.Id == id) ?? s.Markers.FirstOrDefault(m => m.Done && m.Pos == a && m.End == b);
+        var made = new Marker(old?.Id ?? s.NextId, a, name, b, true, files.ToList());
+        return s.With(markers: s.Markers.Where(m => m.Id != made.Id).Append(made).OrderBy(m => m.Pos).ToImmutableArray(), nextId: old is null ? s.NextId + 1 : s.NextId);
     }
 
     public static EditState RemoveMarker(EditState s, int id) =>

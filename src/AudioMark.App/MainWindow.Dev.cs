@@ -74,6 +74,145 @@ public partial class MainWindow
         Timeline.ClearSelection();
     }
 
+    /// <summary>
+    /// Флажки начала и конца, окно отрезка с границами, экспорт, серый след, переделка, правка готового файла —
+    /// теми же командами, что и у пользователя.
+    /// </summary>
+    private async Task CheckMarks(string dir, Action<string> log)
+    {
+        var doc = _doc!;
+        long R = doc.SampleRate;
+        void Check(bool ok, string what) => log($"{(ok ? "OK" : "FAIL")}: {what}");
+        bool On(string id) => _cmds[id].Buttons[0].IsEnabled;
+        string S(long f) => TimeFmt.HmsMs(doc.ToSec(f));
+        void Click(string id) { if (On(id)) _cmds[id].Run(); RefreshCommands(); }
+        // что сделать с окном отрезка, когда оно откроется
+        int opened = 0;
+        async Task WithWindow(Action open, Func<ExportDialog, Task> act)
+        {
+            var done = new TaskCompletionSource();
+            var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
+            timer.Tick += async (_, _) =>
+            {
+                timer.Stop();
+                var w = Application.Current.Windows.OfType<ExportDialog>().FirstOrDefault();
+                if (w is not null) { opened++; await act(w); if (w.IsVisible) w.Close(); }
+                done.SetResult();
+            };
+            timer.Start();
+            open();
+            await done.Task;
+            for (int i = 0; i < 300 && _busy; i++) await Task.Delay(50);
+            await Task.Delay(100);
+        }
+        string audio = Path.Combine(dir, "экспорт");
+        if (Directory.Exists(audio)) Directory.Delete(audio, true);
+        App.Settings.AudioDir = App.Settings.TextDir = audio;
+        App.Settings.Text.Zip = true;
+        _discard = File.Delete; // проверка не засоряет корзину
+
+        Timeline.SetCursor(1193L * R);
+        bool before = On("markIn") && !On("markOut") && !On("marksOff");
+        Click("markIn");
+        Check(before && !On("markIn") && On("markOut") && Timeline.MarkIn == 1193L * R, "после метки начала её флажок гаснет, доступен флажок конца");
+        Timeline.ZoomToRange(1150L * R, 1420L * R);
+        Timeline.SetCursor(1368L * R);
+        long movedTo = 0;
+        await WithWindow(() => Click("markOut"), async w =>
+        {
+            var e = w.Preview!.EndEdge;
+            double c = e.ActualWidth / 2;
+            e.PointerDown(c + 3);
+            e.PointerMove(c - 37);
+            e.PointerUp();
+            movedTo = w.Preview.B;
+            await Task.Delay(150);
+            Snap(w, Path.Combine(dir, "22-segment-window.png"));
+        });
+        double expected = 1368 - 40 * 6 / 300.0;
+        Check(opened == 1 && Math.Abs(doc.ToSec(movedTo) - expected) < 0.25 && Timeline.MarkIn == 1193L * R && Timeline.MarkOut == movedTo, $"метка конца открыла окно; граница передвинута в нём с {S(1368L * R)} на {S(movedTo)}; после «Назад» метки остались");
+        Check(!On("markIn") && !On("markOut") && On("marksOff") && On("saveFragment"), "пока отрезок обозначен, оба флажка неактивны");
+        double wave = 130;
+        void Drag(double from, double to)
+        {
+            Timeline.PointerDown(new Point(from, wave), 1);
+            for (int i = 1; i <= 5; i++) Timeline.PointerMove(new Point(from + (to - from) * i / 5, wave));
+            Timeline.PointerUp(new Point(to, wave));
+        }
+        long end0 = Timeline.MarkOut;
+        double x = Timeline.XOf(end0);
+        Drag(x + 4, x + 4);
+        bool still = Timeline.MarkOut == end0;
+        Drag(x + 4, x - 26);
+        Check(still && Math.Abs(Timeline.XOf(Timeline.MarkOut) - (x - 30)) < 1.1, $"щелчок рядом с меткой её не сдвигает, протяжка переносит точно за мышью: {S(end0)} → {S(Timeline.MarkOut)}");
+        Drag(600, 600);
+        Check(Timeline.HasMarks && !Timeline.HasSelection && SelLabel.Text == "Отрезок" && SelEndBox.Text == S(Timeline.MarkOut), "щелчок по волне ставит курсор, метки остаются");
+        Snap(this, Path.Combine(dir, "23-marks.png"));
+
+        long a = Timeline.MarkIn, b = Timeline.MarkOut;
+        await WithWindow(() => _cmds["marker"].Run(), w => { w.NameBox.Text = "Первый вопрос"; w.Accept(); return Task.CompletedTask; });
+        RefreshCommands();
+        var made = Directory.GetFiles(audio, "*.amtrack");
+        var trace = doc.State.GetTracks().SingleOrDefault();
+        Check(made.Length == 1 && trace is { Done: true, Name: "Первый вопрос" } && trace.Start == a && trace.End == b && !Timeline.HasMarks && On("markIn"), $"экспорт: {string.Join(", ", made.Select(Path.GetFileName))}; на шкале серый след, флажки снова доступны");
+        double sec = TrackLibrary.TryReadPackage(made[0])!.DurationSec;
+        Check(Math.Abs(sec - doc.ToSec(b - a)) < 0.001, $"длина файла {sec:0.000} с — ровно между метками");
+        await Task.Delay(200);
+        Snap(this, Path.Combine(dir, "26-trace.png"));
+
+        MarksFrom(trace!);
+        Timeline.SetMarks(a, b - 5 * R);
+        await WithWindow(() => _cmds["marker"].Run(), async w => { await Task.Delay(100); Snap(w, Path.Combine(dir, "27-again.png")); w.Accept(); });
+        var again = Directory.GetFiles(audio, "*.amtrack");
+        trace = doc.State.GetTracks().SingleOrDefault();
+        Check(again.Length == 1 && again[0] != made[0] && trace is { Done: true, Name: "Первый вопрос" } && trace.End == b - 5 * R, $"переделанный отрезок заменил прежний файл: {string.Join(", ", again.Select(Path.GetFileName))}; след один");
+
+        // метка на ходу: в тестовой записи пауза идёт до 1197,87 с, потом снова звук
+        Timeline.SetCursor(1150L * R);
+        Click("markIn");
+        Timeline.SetCursor(1197L * R);
+        Timeline.ZoomToRange(1140L * R, 1210L * R);
+        _cmds["play"].Run();
+        for (int i = 0; i < 100 && (_player.Position < (long)(1198.5 * R)); i++) await Task.Delay(30);
+        long pressed = _player.Position;
+        await WithWindow(() => Click("markOut"), _ => Task.CompletedTask);
+        Check(doc.ToSec(pressed) > 1198.4 && doc.ToSec(Timeline.MarkOut) is > 1194.5 and < 1197.8, $"конец нажат на ходу в {S(pressed)}, когда уже пошёл новый звук, — метка встала в паузу: {S(Timeline.MarkOut)}");
+        _cmds["marksOff"].Run();
+        // щёлкнули по волне и сразу нажали флажок
+        _cmds["play"].Run();
+        await Task.Delay(500);
+        double cx = 500;
+        Drag(cx, cx);
+        long clicked = Timeline.CursorPos;
+        await Task.Delay(700);
+        long gone = CurrentPos();
+        Click("markIn");
+        Check(Timeline.MarkIn == clicked && gone > clicked + R / 4, $"щелчок по волне и сразу флажок: метка — на месте щелчка {S(clicked)}, а не там, куда ушла запись ({S(gone)}): {(Timeline.MarkIn < 0 ? "нет" : S(Timeline.MarkIn))}, прошло {_seekClock.ElapsedMilliseconds} мс");
+        _cmds["stop"].Run();
+        _cmds["marksOff"].Run();
+
+        // готовый файл
+        using (var file = await TrackFile.OpenAsync(again[0], null, default))
+        {
+            var w = new TrackWindow(this, file);
+            w.Show();
+            await Task.Delay(400);
+            w.NameBox.Text = "Название изменено";
+            var e = w.Preview.StartEdge;
+            e.PointerDown(e.ActualWidth / 2);
+            e.PointerMove(e.ActualWidth / 2 + 60);
+            e.PointerUp();
+            await Task.Delay(200);
+            Snap(w, Path.Combine(dir, "28-track-window.png"));
+            double want = file.Doc.ToSec(w.Preview.B - w.Preview.A);
+            bool saved = await w.Save();
+            var files = Directory.GetFiles(audio, "*.amtrack");
+            var item = TrackLibrary.TryReadPackage(files[0])!;
+            Check(saved && !w.IsVisible && files.Length == 1 && item.Title == "Название изменено" && Math.Abs(item.DurationSec - want) < 0.001 && want < file.Doc.ToSec(file.Doc.State.Length) - 0.5, $"готовый файл подрезан и переименован: {Path.GetFileName(files[0])}, {item.DurationSec:0.0} с");
+        }
+        Timeline.ZoomAll();
+    }
+
     public async Task RunDevScenario(string dir)
     {
         Directory.CreateDirectory(dir);
@@ -82,6 +221,7 @@ public partial class MainWindow
         string startTheme = App.Settings.Theme;
         try
         {
+            Timeline.ForcedModifiers = System.Windows.Input.ModifierKeys.None;
             _player.Volume = 0; // служебная проверка идёт без звука (настройка громкости пользователя не меняется)
             Snap(this, Path.Combine(dir, "00-empty.png"));
             for (int i = 0; i < 600 && (_doc is null || _busy); i++) await Task.Delay(100);
@@ -147,28 +287,7 @@ public partial class MainWindow
             await SnapDialog(new CueDialog(this, doc, reviewCue, (_, _) => { }), Path.Combine(dir, "05-cue-dialog.png"));
             _cmds["undo"].Run();
 
-            // две метки M → один отрезок; затем ещё один
-            Timeline.SetCursor(1193L * R);
-            _cmds["marker"].Run();
-            Log($"OK: первая метка стоит: {Timeline.MarkIn == 1193L * R}, отрезков в списке: {doc.State.GetTracks().Count}");
-            // вторая метка открывает окно отрезка; закрываем его «как кнопкой Назад» и проверяем, что метки стёрлись
-            bool opened = false;
-            var closer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
-            closer.Tick += (_, _) =>
-            {
-                closer.Stop();
-                var w = Application.Current.Windows.OfType<ExportDialog>().FirstOrDefault();
-                if (w is null) return;
-                opened = true;
-                Snap(w, Path.Combine(dir, "22-segment-window.png"));
-                w.Close();
-            };
-            closer.Start();
-            Timeline.SetCursor(1368L * R);
-            _cmds["marker"].Run();
-            await Task.Delay(300);
-            Log($"{(opened && Timeline.MarkIn < 0 && !Timeline.HasSelection && doc.State.GetTracks().Count == 0 ? "OK" : "FAIL")}: вторая метка открыла окно отрезка: {opened}; после «Назад» метка начала снята: {Timeline.MarkIn < 0}, выделение снято: {!Timeline.HasSelection}, в списке отрезков: {doc.State.GetTracks().Count}");
-            Snap(this, Path.Combine(dir, "23-after-back.png"));
+            await CheckMarks(dir, Log);
             Apply(EditEngine.AddRegion(doc.State, 1193L * R, 1368L * R, "Скоро вы научитесь"), "Отрезок");
             Apply(EditEngine.AddRegion(doc.State, 2831L * R, 2905L * R, "Вопросы слушателей"), "Отрезок");
             Timeline.SetSelection(1193L * R, 1368L * R);
@@ -178,7 +297,7 @@ public partial class MainWindow
             Timeline.ZoomAll();
             await Task.Delay(250);
             Snap(this, Path.Combine(dir, "06-tracks.png"));
-            Log($"OK: отрезков в списке {doc.State.GetTracks().Count} (ожидалось 2), длина не изменилась: {doc.State.Length == lenBefore}");
+            Log($"OK: отрезков в списке {doc.State.GetTracks().Count} (ожидалось 3 вместе со следом экспорта), длина не изменилась: {doc.State.Length == lenBefore}");
 
             SearchBox.Text = "номер 57";
             await Task.Delay(250);

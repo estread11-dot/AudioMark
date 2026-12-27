@@ -490,6 +490,114 @@ Section("7в2. Пароль на .amtrack: без него файл не отк�
     TrackPasswords.Set([]);
 }
 
+// ---------- 7о ----------
+Section("7о. Метка на ходу встаёт в паузу; в файл не попадает звук за меткой; следы экспорта");
+{
+    // речь (тон с дрожанием), паузы: 10.0–10.7 (между ответом и новым вопросом), 11.0–11.25 (короткая, после первого слова вопроса)
+    string talk = Path.Combine(data, "Паузы.wav");
+    await Gen(talk, "aevalsrc='(0.3*sin(2*PI*180*t)*(0.6+0.4*sin(2*PI*5*t))*(lt(t\\,10)+between(t\\,10.7\\,11)+gt(t\\,11.25)))+0.002*(random(0)-0.5)':s=22050:d=25", "-ac 1 -c:a pcm_s16le");
+    using var td = await Document.ImportAsync(talk, null, SubtitleKind.None, null, default);
+    int tr = td.SampleRate;
+    double? At(double sec, bool end) => SpeechPause.Find(td.State, td.Pcm, (long)(sec * tr), end) is { } p ? (double)p / tr : null;
+    double? late = At(10.9, true), later = At(11.4, true), start = At(11.5, false);
+    Check(late is > 10.05 and < 10.65 && later is > 10.05 and < 10.65, "Конец нажат, когда новый вопрос уже начался: метка возвращается в паузу перед ним", $"10,9 → {late:0.00}; 11,4 → {later:0.00}");
+    Check(start is > 10.3 and < 10.7, "Начало нажато с опозданием: метка встаёт перед первым словом", $"11,5 → {start:0.00}");
+    Check(At(10.4, true) is null && At(10.4, false) is null && At(8, true) is null, "Нажали в самой паузе или паузы рядом нет: метка остаётся точно на месте");
+
+    // в файле нет ничего из того, что за меткой: до 60 с тон 300 Гц, после — 2000 Гц
+    string two = Path.Combine(data, "Два тона.wav");
+    await Gen(two, "aevalsrc='0.4*sin(2*PI*t*if(lt(t\\,60)\\,300\\,2000))':s=44100:d=80", "-ac 1 -c:a pcm_s16le");
+    using var twoDoc = await Document.ImportAsync(two, null, SubtitleKind.None, null, default);
+    double Crossings(Document d, double from, double to)
+    {
+        var buf = new byte[(int)((to - from) * d.SampleRate) * d.Pcm.BytesPerFrame];
+        d.Pcm.CopyRaw((long)(from * d.SampleRate), buf.Length / d.Pcm.BytesPerFrame, buf);
+        var x = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(buf).ToArray();
+        return Enumerable.Range(1, x.Length - 1).Count(i => x[i - 1] < 0 != x[i] < 0) / 2.0 / (to - from);
+    }
+    var twoPlan = FragmentSaver.Plan(twoDoc.State, 44100, 20 * 44100, 60 * 44100, "Первый тон", "Два тона", outDir, outDir, enc, new TextOptions { Zip = true }, SubtitleKind.None);
+    await FragmentSaver.SaveAsync(twoPlan, twoDoc.State, twoDoc.Pcm, enc, null, null, default);
+    string twoOut = Path.Combine(outDir, "первый тон.m4a");
+    TrackPackage.ExtractAudio(twoPlan.ZipPath!, twoOut);
+    using (var od = await Document.ImportAsync(twoOut, null, SubtitleKind.None, null, default))
+        Check(Math.Abs(od.Pcm.Duration - 40) < 0.03 && Crossings(od, 39.8, 39.95) is > 290 and < 310, "Конец файла — ровно на метке: звука, который идёт после неё, в нём нет", $"длина {od.Pcm.Duration:0.000} с, у конца {Crossings(od, 39.8, 39.95):0} Гц");
+
+    var s1 = EditEngine.MarkExported(original, null, 100L * R, 160L * R, "Готовый", ["C:\\a.amtrack"]);
+    var s2 = EditEngine.MarkExported(s1, s1.Markers.Single().Id, 98L * R, 158L * R, "Переделан", ["C:\\b.amtrack"]);
+    var s3 = EditEngine.AddRegions(s2, [new AiSegment(200L * R, 260L * R, "Новый")], true);
+    var cutTrace = EditEngine.Delete(s2, 0, 10L * R).GetTracks().Single();
+    Check(s1.GetTracks().Single() is { Done: true, Files.Count: 1 } && s2.GetTracks().Single() is { Name: "Переделан", Done: true } t2 && t2.Start == 98L * R && s3.GetTracks().Count == 2 && cutTrace.Start == 88L * R && cutTrace.Done && s1.Length == original.Length,
+        "След экспорта обновляется при переделке, переживает новую разметку и едет вместе со звуком");
+    string proj = Path.Combine(outDir, "следы.amproj");
+    new ProjectData { Markers = s2.Markers.ToList() }.Save(proj);
+    var again = ProjectData.Load(proj).Markers.Single();
+    string old = Path.Combine(outDir, "старый проект.amproj");
+    File.WriteAllText(old, """{ "Markers": [ { "Id": 3, "Pos": 5, "Name": "Из прежней версии", "End": 9 } ] }""");
+    Check(again is { Done: true, Name: "Переделан", Files.Count: 1 } && ProjectData.Load(old).Markers.Single() is { Done: false, End: 9 }, "Следы сохраняются в проекте; проекты прежних версий читаются");
+}
+
+// ---------- 7п ----------
+Section("7п. Готовый .amtrack открывается, подрезается, переименовывается и сохраняется");
+{
+    string dir = Path.Combine(outDir, "Правка готовых");
+    Directory.CreateDirectory(dir);
+    TrackPasswords.Set(["пароль для правки"]);
+    var key = TrackKey.Derive("пароль для правки", TrackKey.NewSalt());
+    var plan = FragmentSaver.Plan(doc.State, R, 2000L * R, 2060L * R, "Старое название", doc.Title, dir, dir, enc, new TextOptions { Zip = true }, doc.SubtitleKind, sourceUrl: "https://youtu.be/aqz-KE-bpKQ", key: key);
+    await FragmentSaver.SaveAsync(plan, doc.State, doc.Pcm, enc, null, null, default);
+    string path = plan.ZipPath!, soundA = Path.Combine(outDir, "звук до.m4a"), soundB = Path.Combine(outDir, "звук после.m4a"), renamed, trimmed;
+    TrackPackage.ExtractAudio(path, soundA);
+    using (var f = await TrackFile.OpenAsync(path, null, default))
+    {
+        Check(f.Title == "Старое название" && f.Doc.State.Cues.Length >= 10 && Math.Abs(f.Doc.Pcm.Duration - 60) < 0.05 && f.Key is not null && f.Ranges(0, f.Doc.State.Length).Single() is var r0 && Math.Abs(r0.Start - 2630L * R) < R / 100, "Открыт со звуком, текстом и временем в лекции");
+        f.Doc.Apply(EditEngine.UpdateCueTexts(f.Doc.State, new Dictionary<int, string> { [f.Doc.State.Cues[1].Id] = "Исправленная вручную реплика" }), "правка");
+        renamed = await f.SaveAsync(0, f.Doc.State.Length, "Новое: название", default);
+    }
+    TrackPackage.ExtractAudio(renamed, soundB);
+    var item = TrackLibrary.TryReadPackage(renamed)!;
+    Check(Path.GetFileName(renamed) == "Новое- название [00-43-50–00-44-50].amtrack" && !File.Exists(path) && item.Title == "Новое: название" && item.Cues[1].Text == "Исправленная вручную реплика" && Encoding.ASCII.GetString(File.ReadAllBytes(renamed), 0, 8) == "AMTRACK2",
+        "Название и текст изменены, файл переименован, прежнего нет, пароль остался", Path.GetFileName(renamed));
+    Check(File.ReadAllBytes(soundA).AsSpan().SequenceEqual(File.ReadAllBytes(soundB)), "Звук при этом не тронут ни на байт");
+    string workRoot = AudioCache.Root;
+    using (var f = await TrackFile.OpenAsync(renamed, null, default))
+    {
+        int r = f.Doc.SampleRate;
+        trimmed = await f.SaveAsync(10L * r, 45L * r, f.Title, default);
+    }
+    item = TrackLibrary.TryReadPackage(trimmed)!;
+    TrackPackage.ExtractAudio(trimmed, soundB);
+    var probe = await MediaInfo.ProbeAsync(soundB);
+    Check(Path.GetFileName(trimmed) == "Новое- название [00-44-00–00-44-35].amtrack" && Math.Abs(item.DurationSec - 35) < 0.001 && Math.Abs(probe.Duration - 35) < 0.05 && item.SourceStartSec is > 2639.99 and < 2640.01 && item.YoutubeUrl!.EndsWith("t=2640") && probe.Codec == "aac",
+        "Подрезан с двух сторон: длительность, время в лекции, ссылка и имя файла пересчитаны", $"{Path.GetFileName(trimmed)}, {probe.Duration:0.000} с, {item.YoutubeUrl}");
+    // подрезанный звук совпадает с тем же местом лекции (по огибающей громкости)
+    using (var td = await Document.ImportAsync(soundB, null, SubtitleKind.None, null, default))
+    {
+        double[] Env(Document d, double from) => Enumerable.Range(0, 1200).Select(i => { double q = 0; var b = new byte[441 * d.Pcm.BytesPerFrame]; d.Pcm.CopyRaw((long)((from + i * 0.01) * d.SampleRate), 441, b); foreach (short v in System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(b)) q += (double)v * v; return Math.Sqrt(q / 441); }).ToArray();
+        var got = Env(td, 5);
+        double best = Enumerable.Range(-20, 41).Select(k => (Off: k * 0.005, Err: Env(doc, 2015 + k * 0.005).Zip(got, (x, y) => Math.Abs(x - y)).Sum())).MinBy(v => v.Err).Off;
+        Check(Math.Abs(best) <= 0.03, "Звук и текст после подрезки не разъехались", $"сдвиг {best * 1000:0} мс");
+    }
+    Check(!Directory.GetDirectories(workRoot, "track-*").Any(), "Расшифрованный звук после закрытия нигде не остаётся");
+    string own = Path.Combine(dir, "Моё имя файла.amtrack");
+    File.Move(trimmed, own);
+    using (var f = await TrackFile.OpenAsync(own, null, default)) Check(f.TargetPath("Другое", 0, f.Doc.State.Length) == own, "Файл, названный по-своему, не переименовывается");
+    TrackPasswords.Set([]);
+    bool asks = false;
+    try { using var f = await TrackFile.OpenAsync(own, null, default); } catch (TrackLockedException) { asks = true; }
+    Check(asks && File.Exists(own), "Без пароля файл не открывается и не меняется");
+    // MP3 и звук без потерь
+    foreach (var fmt in new[] { AudioFormat.Mp3, AudioFormat.Flac, AudioFormat.Wav })
+    {
+        var e2 = new EncodeSettings { Format = fmt };
+        var p2 = FragmentSaver.Plan(doc.State, R, 100L * R, 130L * R, "Формат " + fmt, doc.Title, dir, dir, e2, new TextOptions { Zip = true }, doc.SubtitleKind);
+        await FragmentSaver.SaveAsync(p2, doc.State, doc.Pcm, e2, null, null, default);
+        string cutPath;
+        using (var f = await TrackFile.OpenAsync(p2.ZipPath!, null, default)) cutPath = await f.SaveAsync(5L * f.Doc.SampleRate, 25L * f.Doc.SampleRate, f.Title, default);
+        using var back = await TrackFile.OpenAsync(cutPath, null, default);
+        Check(Math.Abs(back.Doc.Pcm.Duration - 20) < 0.08, $"{fmt}: подрезан и открывается снова", $"{back.Doc.Pcm.Duration:0.000} с");
+    }
+}
+
 // ---------- 7г ----------
 Section("7г. Разметка вопросов: подготовка текста и сборка отрезков (без вызова модели)");
 {
@@ -929,20 +1037,31 @@ if (OperatingSystem.IsWindows())
 {
     const string scratch = @"Software\AudioMarkTests";
     Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(scratch, false);
-    string icon = Path.Combine(outDir, "amtrack.ico");
-    File.Copy(Path.Combine(root, "assets", "icon", "amtrack.ico"), icon, true);
+    string icon = Path.Combine(outDir, AudioMark.App.TrackFileType.IconFile), oldIcon = Path.Combine(outDir, "amtrack.ico");
+    File.Copy(Path.Combine(root, "assets", "icon", AudioMark.App.TrackFileType.IconFile), icon, true);
+    File.Copy(icon, oldIcon, true);
+    const string player = @"C:\P\AudioMarkPlayer.exe", editor = @"C:\E\AudioMark.exe";
     using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(scratch))
     {
         string? Read(string path) { using var k = key.OpenSubKey(path); return k?.GetValue(null) as string; }
-        const string command = @"AudioMark.Track\shell\open\command";
-        bool first = AudioMark.App.TrackFileType.Apply(key, key, @"C:\P\AudioMarkPlayer.exe", icon, open: false);
-        Check(first && Read(".amtrack") == "AudioMark.Track" && Read(@"AudioMark.Track\DefaultIcon") == icon && Read(command) is null,
-            "По умолчанию записан только значок, двойным щелчком файл не открывается");
-        Check(!AudioMark.App.TrackFileType.Apply(key, key, @"C:\P\AudioMarkPlayer.exe", icon, open: false), "Повторный запуск ничего не переписывает");
-        AudioMark.App.TrackFileType.Apply(key, key, @"C:\P\AudioMarkPlayer.exe", icon, open: true);
-        Check(Read(command) == "\"C:\\P\\AudioMarkPlayer.exe\" \"%1\"", "Галочка включена: двойной щелчок открывает плеер с этим файлом");
-        AudioMark.App.TrackFileType.Apply(key, key, @"C:\P\AudioMarkPlayer.exe", icon, open: false);
-        Check(Read(command) is null && Read(@"AudioMark.Track\DefaultIcon") == icon, "Галочка снята: команда открытия убрана, значок остался");
+        bool Player(bool open) => AudioMark.App.TrackFileType.ApplyPlayer(key, key, player, icon, open);
+        bool Editor(bool open, string exe = editor, bool own = true) => AudioMark.App.TrackFileType.ApplyEditor(key, key, exe, icon, open, own);
+        const string open = @"AudioMark.Track\shell\open\command", edit = @"AudioMark.Track\shell\edit\command", first = @"AudioMark.Track\shell";
+        // запись прежней версии: старый значок на месте, но рисунок с тех пор обновился
+        using (var k = key.CreateSubKey(@"AudioMark.Track\DefaultIcon")) k.SetValue(null, oldIcon);
+        Check(Player(false) && Read(".amtrack") == "AudioMark.Track" && Read(@"AudioMark.Track\DefaultIcon") == icon && Read(open) is null && !Player(false),
+            "Плеер без галочки записывает только значок (прежний заменён новым); повторный запуск ничего не переписывает");
+        Player(true);
+        Check(Read(open) == $"\"{player}\" \"%1\"" && Read(first) is null, "Галочка включена, редактора нет: двойной щелчок открывает плеер");
+        Check(Editor(true) && Read(first) == "edit" && Read(edit) == $"\"{editor}\" \"%1\"" && Read(open) is not null && !Editor(true) && !Player(true),
+            "Появился редактор: двойной щелчок открывает его, плеер остаётся в меню правой кнопки, программы не перебивают друг друга");
+        string build = Path.Combine(outDir, "другая копия.exe");
+        File.WriteAllText(build, "");
+        Editor(true, build);
+        Check(!Editor(true, editor, own: false) && Read(edit)!.Contains("другая копия") && Editor(true) && Read(edit)!.Contains(editor), "Копия из папки сборки не отбирает файлы у рабочей, установленная — забирает");
+        Player(false);
+        Check(Read(open) is null && Read(first) == "edit" && Read(edit) is not null, "Плеер убирает только свою запись");
+        Check(Editor(false) && Read(first) is null && Read(edit) is null && key.OpenSubKey(first) is null && Read(@"AudioMark.Track\DefaultIcon") == icon, "Редактор выключен: его записи убраны, значок остался");
     }
     Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(scratch, false);
 }

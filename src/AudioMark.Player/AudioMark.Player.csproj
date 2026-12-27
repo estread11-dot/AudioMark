@@ -14,7 +14,7 @@
     <RootNamespace>AudioMark.App</RootNamespace>
     <ApplicationIcon>..\..\assets\icon\AudioMark.ico</ApplicationIcon>
     <ApplicationManifest>..\AudioMark.App\app.manifest</ApplicationManifest>
-    <Version>1.8.1</Version>
+    <Version>1.8.2</Version>
     <Product>AudioMark Плеер</Product>
     <SatelliteResourceLanguages>ru</SatelliteResourceLanguages>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
@@ -25,9 +25,12 @@
     <Compile Include="..\AudioMark.App\Ui.cs" Link="Ui.cs" />
     <Compile Include="..\AudioMark.App\Qr.cs" Link="Qr.cs" />
     <Compile Include="..\AudioMark.App\Secret.cs" Link="Secret.cs" />
+    <Compile Include="..\AudioMark.App\PasswordStore.cs" Link="PasswordStore.cs" />
+    <Compile Include="..\AudioMark.App\PasswordDialog.cs" Link="PasswordDialog.cs" />
+    <Compile Include="..\AudioMark.App\TrackFileType.cs" Link="TrackFileType.cs" />
     <Resource Include="..\..\assets\icon\AudioMark.ico" Link="AudioMark.ico" />
     <!-- значок файлов .amtrack в Проводнике: лежит рядом с программой -->
-    <None Include="..\..\assets\icon\amtrack.ico" Link="amtrack.ico" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\assets\icon\amtrack-2.ico" Link="amtrack-2.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="NAudio.WinMM" Version="2.2.1" />

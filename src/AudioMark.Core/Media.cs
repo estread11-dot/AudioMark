@@ -349,10 +349,11 @@ public static class AudioCache
         return Convert.ToHexString(hash, 0, 8);
     }
 
-    public static async Task<LoadedAudio> LoadAsync(string sourcePath, IProgress<OpProgress>? progress, CancellationToken ct)
+    /// <param name="cacheDir">Своя папка для рабочего кеша; null — общая папка по имени исходника.</param>
+    public static async Task<LoadedAudio> LoadAsync(string sourcePath, IProgress<OpProgress>? progress, CancellationToken ct, string? cacheDir = null)
     {
         sourcePath = Path.GetFullPath(sourcePath);
-        var dir = Path.Combine(Root, KeyFor(sourcePath));
+        var dir = cacheDir ?? Path.Combine(Root, KeyFor(sourcePath));
         var metaPath = Path.Combine(dir, "info.json");
         var pcmPath = Path.Combine(dir, "audio.pcm");
         var peakPath = Path.Combine(dir, "peaks.bin");

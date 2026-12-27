@@ -35,6 +35,7 @@ public partial class App : Application
             Dialogs.Error(Current?.MainWindow, "Непредвиденная ошибка", a.Exception.Message);
         };
         Settings = PlayerSettings.Load();
+        PasswordStore.Dir = PlayerSettings.Dir;
         PasswordStore.Load();
         // служебный запуск на тестовой библиотеке: папки заданы в командной строке, настройки пользователя не изменяются
         int fa = Array.IndexOf(e.Args, "--folders");
@@ -84,7 +85,7 @@ public partial class App : Application
         w.Show();
         if (file is not null) w.OpenFile(file);
         if (instance.IsFirst) instance.Listen(path => Dispatcher.BeginInvoke(() => w.OpenFile(path)));
-        if (!Settings.Transient && PlayerSettings.TestProfile is null) TrackFileType.Apply(Settings.OpenTrackFiles); // значок файлов .amtrack
+        if (!Settings.Transient && PlayerSettings.TestProfile is null) TrackFileType.ApplyPlayer(Settings.OpenTrackFiles); // значок файлов .amtrack
         int shot = Array.IndexOf(e.Args, "--shot");
         if (shot >= 0 && shot + 1 < e.Args.Length) w.RunDevShot(e.Args[shot + 1]);
     }
@@ -133,7 +134,7 @@ public sealed class PlayerSettings
 
     /// <summary>Настройки заданы для одного запуска и на диск не записываются.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool Transient { get; set; }
+    public bool Transient { get => PasswordStore.ReadOnly; set => PasswordStore.ReadOnly = value; }
 
     /// <summary>Отдельная папка настроек для служебных проверок (переменная AUDIOMARK_PROFILE).</summary>
     public static string? TestProfile => Environment.GetEnvironmentVariable("AUDIOMARK_PROFILE") is { Length: > 0 } p ? p : null;

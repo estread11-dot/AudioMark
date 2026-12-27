@@ -14,7 +14,7 @@ public partial class MainWindow
         public void Report(T value) => a(value);
     }
 
-    private const string MediaFilter = "Аудио, видео и проекты|*.m4a;*.aac;*.mp3;*.wav;*.flac;*.mp4;*.mkv;*.ogg;*.opus;*.webm;*.mka;*.m4b;*.amproj|Проекты AudioMark|*.amproj|Все файлы|*.*";
+    private const string MediaFilter = "Аудио, видео и проекты|*.m4a;*.aac;*.mp3;*.wav;*.flac;*.mp4;*.mkv;*.ogg;*.opus;*.webm;*.mka;*.m4b;*.amproj;*.amtrack|Проекты AudioMark|*.amproj|Отрезки AudioMark|*.amtrack|Все файлы|*.*";
 
     // ================= Фоновые операции =================
 
@@ -87,7 +87,15 @@ public partial class MainWindow
 
     private async void OpenPath(string path)
     {
-        if (_busy || !ConfirmDiscard()) return;
+        if (_busy) return;
+        if (TrackPackage.IsPackage(path))
+        {
+            // готовый отрезок открывается в своём окне; лекция при этом остаётся на месте
+            StopPlayback();
+            await TrackWindow.OpenAsync(this, path);
+            return;
+        }
+        if (!ConfirmDiscard()) return;
         if (!File.Exists(path)) { Dialogs.Error(this, "Открытие", "Файл не найден:\n" + path); return; }
         App.Settings.LastOpenDir = Path.GetDirectoryName(path);
         if (Path.GetExtension(path).Equals(Document.ProjectExtension, StringComparison.OrdinalIgnoreCase)) await OpenProject(path);
@@ -260,20 +268,20 @@ public partial class MainWindow
         },
         RecognizeMissing = () => string.Join("; ", Transcriber.Missing(CurrentSpeechEngine())),
         SetupSpeech = owner => new SpeechSetupDialog(owner, CurrentSpeechEngine()).ShowDialog(),
-        Recognize = async (x, y, progress, ct) =>
-        {
-            if (_doc is null) return 0;
-            var doc = _doc;
-            var state = doc.State;
-            var engine = CurrentSpeechEngine();
-            var raw = await Task.Run(() => doc.RecognizeRangeAsync(state, x, y, engine, progress, ct), ct);
-            if (!ReferenceEquals(doc, _doc) || !ReferenceEquals(state, doc.State)) throw new InvalidOperationException("Проект изменился во время распознавания — повторите.");
-            return doc.ApplyRecognized(x, y, raw);
-        }
+        Recognize = (x, y, progress, ct) => _doc is { } doc ? RecognizeInto(doc, x, y, progress, ct) : Task.FromResult(0)
     };
 
+    /// <summary>Распознаёт речь на участке и кладёт текст в документ; возвращает число фраз.</summary>
+    internal static async Task<int> RecognizeInto(Document doc, long a, long b, IProgress<OpProgress> progress, CancellationToken ct)
+    {
+        var state = doc.State;
+        var raw = await Task.Run(() => doc.RecognizeRangeAsync(state, a, b, CurrentSpeechEngine(), progress, ct), ct);
+        if (!ReferenceEquals(state, doc.State)) throw new InvalidOperationException("Проект изменился во время распознавания — повторите.");
+        return doc.ApplyRecognized(a, b, raw);
+    }
+
     /// <summary>Модель распознавания из настроек (по умолчанию Parakeet TDT 0.6B v3).</summary>
-    private static SpeechEngine CurrentSpeechEngine() =>
+    internal static SpeechEngine CurrentSpeechEngine() =>
         Transcriber.Engines.FirstOrDefault(e => e.Key == App.Settings.SpeechEngine) ?? Transcriber.Engines[0];
 
     private bool SaveProject(bool saveAs)
@@ -311,33 +319,41 @@ public partial class MainWindow
 
     private void SaveFragment(bool cut)
     {
-        if (_doc is null || !Timeline.HasSelection) return;
+        if (_doc is null) return;
+        if (!Timeline.HasSelection)
+        {
+            if (cut && Timeline.HasMarks) SaveFragmentRange(Timeline.MarkIn, Timeline.MarkOut, "Отрезок", true, true);
+            else OpenMarked();
+            return;
+        }
         long a = Timeline.SelStart, b = Timeline.SelEnd;
-        string name = _doc.State.GetTracks().Where(t => t.Start <= a && a < t.End).OrderBy(t => t.Length).FirstOrDefault()?.Name ?? "Фрагмент";
-        SaveFragmentRange(a, b, name, cut);
+        var around = _doc.State.GetTracks().Where(t => t.Start <= a && a < t.End).OrderBy(t => t.Length).FirstOrDefault();
+        SaveFragmentRange(a, b, around?.Name ?? "Фрагмент", cut, false, around is not null && around.Start == a && around.End == b ? around : null);
     }
 
-    private async void SaveFragmentRange(long a, long b, string name, bool cut, bool clearMarks = false)
+    /// <param name="marks">Участок обозначен метками: после «Назад» они остаются, после экспорта превращаются в серый след.</param>
+    /// <param name="track">Отрезок из списка, который открывают или переделывают.</param>
+    private async void SaveFragmentRange(long a, long b, string name, bool cut, bool marks = false, Track? track = null)
     {
         if (_doc is null || b <= a) return;
         var doc = _doc;
-        var st = doc.State;
         StopPlayback();
-        var dlg = new ExportDialog(this, doc, cut ? ExportMode.CutFragment : ExportMode.Fragment, a, b, name, null, MakePreviewHost());
+        var dlg = new ExportDialog(this, doc, cut ? ExportMode.CutFragment : ExportMode.Fragment, a, b, (marks ? _marksName : null) ?? track?.Name ?? name, null, MakePreviewHost(), track?.Files);
         dlg.ShowDialog();
         StopPlayback();
-        if (clearMarks)
-        {
-            // метки начала и конца сделали своё дело — на шкале их больше нет
-            Timeline.MarkIn = -1;
-            Timeline.SetCursor(b, true, false);
-        }
+        var (na, nb) = dlg.Range; // границы можно было подвинуть и в окне отрезка
+        if (marks) Timeline.SetMarks(na, nb);
+        else if ((na, nb) != (a, b)) Timeline.SetSelection(na, nb);
         if (dlg.Result is not { } req)
         {
-            if (clearMarks) Notify("Метки сняты. Поставьте курсор в начало следующего места и нажмите M.");
+            // исправленный текст и название не пропадают: к отрезку можно вернуться
+            if (dlg.Preview?.Edits() is { Count: > 0 } edits) Apply(EditEngine.UpdateCueTexts(doc.State, edits), $"Правка текста: {edits.Count} репл.");
+            if (marks) _marksName = dlg.NameBox.Text.Trim() is { Length: > 0 } typed ? typed : null;
+            if (track is { Done: false, MarkerId: int moved } && (na, nb) != (track.Start, track.End)) Apply(EditEngine.SetRegion(doc.State, moved, na, nb), "Границы отрезка");
+            if (marks) Notify("Метки остались на месте: их можно сдвинуть мышью. M — открыть отрезок снова, «Снять метки» — начать другой.");
             return;
         }
-        st = doc.State; // текст мог быть исправлен в окне фрагмента
+        var st = doc.State; // текст мог быть исправлен в окне фрагмента
         var plan = req.Plans[0];
         string title = cut ? "Вырезать и сохранить" : "Сохранение фрагмента";
         bool ok = await RunOp(title, async (p, ct) =>
@@ -351,9 +367,40 @@ public partial class MainWindow
             if (cut) Notify("Фрагмент НЕ вырезан: запись файлов не завершилась. Проект не изменён.");
             return;
         }
-        if (cut) Timeline.SetCursor(plan.Start);
-        Notify((cut ? "Сохранено и вырезано: " : "Сохранено: ") + Path.GetFileName(plan.ResultPath) + (plan.TextFiles.Count > 0 ? " + " + string.Join(", ", plan.TextFiles.Select(t => Path.GetExtension(t.Path).TrimStart('.').ToUpperInvariant())) : "") +
-               (cut ? ". Ctrl+Z вернёт участок в проект (файлы останутся)." : "."));
+        string replaced = RemoveOldFiles(req.Replaces.Except(plan.AllPaths, StringComparer.OrdinalIgnoreCase));
+        if (cut)
+        {
+            if (marks) ClearMarks();
+            Timeline.SetCursor(plan.Start);
+        }
+        else
+        {
+            // метки сделали своё дело; на шкале остаётся серый след, к которому можно вернуться
+            Apply(EditEngine.MarkExported(doc.State, track?.MarkerId, plan.Start, plan.End, plan.DisplayName, plan.AllPaths.ToList()), $"Отрезок экспортирован: {plan.DisplayName}");
+            if (marks) ClearMarks();
+            Timeline.SetCursor(plan.End, true, false);
+        }
+        Notify((cut ? "Сохранено и вырезано: " : "Сохранено: ") + Path.GetFileName(plan.ResultPath) + (plan.TextFiles.Count > 0 ? " + " + string.Join(", ", plan.TextFiles.Select(t => Path.GetExtension(t.Path).TrimStart('.').ToUpperInvariant())) : "") + replaced +
+               (cut ? ". Ctrl+Z вернёт участок в проект (файлы останутся)." : ". На шкале остался серый след: щёлкните по нему правой кнопкой, чтобы открыть и переделать отрезок."));
+    }
+
+    /// <summary>Прежние файлы переделанного отрезка уходят в корзину Windows, а не удаляются насовсем.</summary>
+    private static Action<string> _discard = f => Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(f,
+        Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+
+    private static string RemoveOldFiles(IEnumerable<string> files)
+    {
+        int gone = 0;
+        foreach (var f in files.Where(File.Exists))
+        {
+            try
+            {
+                _discard(f);
+                gone++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException) { /* файл занят: останутся оба */ }
+        }
+        return gone > 0 ? " (прежний файл — в корзине)" : "";
     }
 
     private async void Export()
@@ -390,6 +437,8 @@ public partial class MainWindow
             if (done > 0) Notify($"Экспорт прерван. Полностью записано файлов: {done} из {plans.Count}; незавершённые удалены.");
             return;
         }
+        var marked = plans.Where(pl => pl.MarkerId is not null).Aggregate(doc.State, (s, pl) => EditEngine.MarkExported(s, pl.MarkerId, pl.Start, pl.End, pl.DisplayName, pl.AllPaths.ToList()));
+        if (!ReferenceEquals(marked, doc.State)) Apply(marked, "Отрезки экспортированы");
         long bytes = plans.Sum(pl => new FileInfo(pl.ResultPath).Length);
         string msg = $"Экспорт завершён за {sw.Elapsed.TotalSeconds:0.0} с.\nАудиофайлов: {plans.Count} ({Ui.Size(bytes)}), формат: {req.Encode.Describe(doc.Pcm.Channels)}.\n\nАудио: {Path.GetDirectoryName(plans[0].ResultPath)}" +
                      (plans[0].TextFiles.Count > 0 ? $"\nТекст: {Path.GetDirectoryName(plans[0].TextFiles[0].Path)}" : "");
@@ -420,7 +469,9 @@ public partial class MainWindow
         if (_doc is null) return;
         StopPlayback();
         var name = _doc.History.UndoName;
+        long length = _doc.State.Length;
         if (_doc.Undo()) Notify("Отменено: " + name + " (звук и текст восстановлены вместе).");
+        if (_doc.State.Length != length) ClearMarks(); // шкала изменилась: прежние места меток уже не те
     }
 
     private void Redo()
@@ -428,7 +479,9 @@ public partial class MainWindow
         if (_doc is null) return;
         StopPlayback();
         var name = _doc.History.RedoName;
+        long length = _doc.State.Length;
         if (_doc.Redo()) Notify("Повторено: " + name);
+        if (_doc.State.Length != length) ClearMarks();
     }
 
     private void Cut()
@@ -437,7 +490,7 @@ public partial class MainWindow
         long a = Timeline.SelStart, b = Timeline.SelEnd;
         var before = _doc.State;
         _clipboard = EditEngine.Extract(before, a, b);
-        if (Apply(EditEngine.Delete(before, a, b), $"Вырезание {Dur(b - a)}"))
+        if (ApplyShift(EditEngine.Delete(before, a, b), $"Вырезание {Dur(b - a)}", Cutting(a, b)))
         {
             Timeline.SetCursor(a);
             ReportReview(before, $"Вырезано {Dur(b - a)} звука и {_clipboard.Cues.Length} реплик; последующий текст сдвинут.");
@@ -460,7 +513,8 @@ public partial class MainWindow
             long a = Timeline.SelStart, b = Timeline.SelEnd;
             var before = _doc.State;
             var st = EditEngine.Insert(EditEngine.Delete(before, a, b), a, _clipboard);
-            if (Apply(st, $"Вставка с заменой {Dur(_clipboard.Length)}"))
+            long len = _clipboard.Length;
+            if (ApplyShift(st, $"Вставка с заменой {Dur(len)}", p => Inserting(a, len)(Cutting(a, b)(p))))
             {
                 Timeline.SetSelection(a, a + _clipboard.Length);
                 ReportReview(before, "Выделение заменено содержимым буфера (звук и текст).");
@@ -473,7 +527,7 @@ public partial class MainWindow
     {
         if (_doc is null || _clipboard is null) return;
         var before = _doc.State;
-        if (Apply(EditEngine.Insert(before, pos, _clipboard), $"Вставка {Dur(_clipboard.Length)}"))
+        if (ApplyShift(EditEngine.Insert(before, pos, _clipboard), $"Вставка {Dur(_clipboard.Length)}", Inserting(pos, _clipboard.Length)))
         {
             Timeline.SetSelection(pos, pos + _clipboard.Length);
             ReportReview(before, $"Вставлено {Dur(_clipboard.Length)} звука и {_clipboard.Cues.Length} реплик; таймкоды пересчитаны.");
@@ -485,7 +539,7 @@ public partial class MainWindow
         if (_doc is null || !Timeline.HasSelection) return;
         long a = Timeline.SelStart, b = Timeline.SelEnd;
         var before = _doc.State;
-        if (Apply(EditEngine.Delete(before, a, b), $"Удаление {Dur(b - a)}"))
+        if (ApplyShift(EditEngine.Delete(before, a, b), $"Удаление {Dur(b - a)}", Cutting(a, b)))
         {
             Timeline.SetCursor(a);
             ReportReview(before, $"Удалено {Dur(b - a)}; последующие субтитры сдвинуты ровно на эту длительность.");
@@ -503,30 +557,6 @@ public partial class MainWindow
             Timeline.SetCursor(pos, true, false);
             ReportReview(before, $"Разрез в {Dur(pos)}.");
         }
-    }
-
-    private void MarkIn()
-    {
-        if (_doc is null) return;
-        long pos = CurrentPos();
-        if (Timeline.HasSelection && pos < Timeline.SelEnd && !_player.IsActive) { Timeline.SetSelection(pos, Timeline.SelEnd); Notify($"Начало участка перенесено в {Dur(pos)}."); return; }
-        if (Timeline.HasSelection) Timeline.ClearSelection();
-        Timeline.MarkIn = pos;
-        Notify($"Метка начала: {Dur(pos)}. Слушайте дальше и нажмите W там, где участок заканчивается.");
-    }
-
-    private void MarkOut()
-    {
-        if (_doc is null) return;
-        long pos = CurrentPos();
-        long start = Timeline.MarkIn >= 0 ? Timeline.MarkIn : Timeline.HasSelection ? Timeline.SelStart : -1;
-        if (start < 0) { Notify("Сначала поставьте метку начала (Q)."); return; }
-        if (pos <= start) { Notify("Метка конца должна быть правее метки начала."); return; }
-        bool playing = _player.IsPlaying && !_player.IsFilePreview;
-        if (playing) StopPlayback();
-        Timeline.MarkIn = -1;
-        Timeline.SetSelection(start, pos, false);
-        Notify($"Участок {Dur(start)} – {Dur(pos)} выделен ({Dur(pos - start)}). Пробел — прослушать; «Сохранить фрагмент» или «Вырезать и сохранить» — открыть окно фрагмента.");
     }
 
     private void SelectCueRange()
@@ -615,27 +645,98 @@ public partial class MainWindow
 
     // ================= Треки =================
 
-    /// <summary>Метка отрезка: первая — начало, вторая — конец; между ними создаётся отрезок.</summary>
-    private void MarkSegmentAt(long pos)
+    /// <summary>Отрезок из списка, который переделывают метками; null — отрезок новый.</summary>
+    private int? _marksFor;
+    /// <summary>Название, которое уже ввели в окне отрезка и нажали «Назад».</summary>
+    private string? _marksName;
+    private readonly Stopwatch _seekClock = new();
+    private long _seekPos;
+
+    /// <summary>
+    /// Куда поставить метку. Если запись стоит — точно на курсор. На ходу метка всегда опаздывает на время реакции,
+    /// поэтому она ставится на место последнего щелчка или в паузу, которая только что прозвучала.
+    /// </summary>
+    private (long Pos, string Note) MarkPosition(bool isEnd)
     {
-        if (_doc is null) return;
-        var st = _doc.State;
-        pos = Math.Clamp(pos, 0, st.Length);
-        if (Timeline.MarkIn < 0)
-        {
-            if (Timeline.HasSelection && !_player.IsActive) Timeline.ClearSelection();
-            Timeline.MarkIn = pos;
-            Notify($"Первая метка — начало отрезка: {Dur(pos)}. Перейдите в конец нужного места (можно слушать) и нажмите M ещё раз — отрезок откроется в отдельном окне.");
-            return;
-        }
-        long a = Math.Min(Timeline.MarkIn, pos), b = Math.Max(Timeline.MarkIn, pos);
-        if (b - a < Sec(0.2)) { Notify("Вторая метка стоит на том же месте, что и первая. Поставьте её там, где отрезок заканчивается."); return; }
-        // Вторая метка: отрезок сразу открывается в отдельном окне. После закрытия окна метки стираются.
-        StopPlayback();
-        Timeline.MarkIn = -1;
-        Timeline.SetSelection(a, b);
-        SaveFragmentRange(a, b, "Отрезок", false, clearMarks: true);
+        long pos = CurrentPos();
+        if (!_player.IsPlaying || _player.IsFilePreview) return (pos, "");
+        if (_seekClock is { IsRunning: true, Elapsed.TotalSeconds: < 1.5 } && pos >= _seekPos) return (_seekPos, " (место последнего щелчка)");
+        if (App.Settings.MarkInPause && SpeechPause.Find(_doc!.State, _doc.Pcm, pos, isEnd) is { } pause)
+            return (pause, $" — в паузе между фразами, на {Math.Abs(_doc.ToSec(pos - pause)):0.0} с раньше нажатия");
+        return (pos, "");
     }
+
+    /// <summary>Клавиша M: сначала метка начала, потом конца, затем снова открывает обозначенный отрезок.</summary>
+    private void MarkNext()
+    {
+        if (Timeline.MarkIn < 0) MarkStart();
+        else if (Timeline.MarkOut < 0) MarkEnd();
+        else OpenMarked();
+    }
+
+    private void MarkStart(long? at = null)
+    {
+        if (_doc is null || Timeline.MarkIn >= 0) return;
+        var (pos, note) = at is { } p ? (p, "") : MarkPosition(false);
+        if (Timeline.HasSelection && !_player.IsActive) Timeline.ClearSelection();
+        _marksFor = null;
+        _marksName = null;
+        Timeline.SetMarks(pos, -1);
+        Notify($"Начало отрезка: {Dur(pos)}{note}. Перейдите в конец нужного места (можно слушать) и нажмите флажок конца или M. Метку можно двигать мышью.");
+    }
+
+    private void MarkEnd(long? at = null)
+    {
+        if (_doc is null || Timeline.MarkIn < 0 || Timeline.MarkOut >= 0) return;
+        var (pos, note) = at is { } p ? (p, "") : MarkPosition(true);
+        pos = Math.Clamp(pos, 0, _doc.State.Length);
+        long a = Math.Min(Timeline.MarkIn, pos), b = Math.Max(Timeline.MarkIn, pos);
+        if (b - a < Sec(0.2)) { Notify("Метка конца стоит на том же месте, что и метка начала. Поставьте её там, где отрезок заканчивается."); return; }
+        StopPlayback();
+        Timeline.ClearSelection();
+        Timeline.SetMarks(a, b);
+        Notify($"Конец отрезка: {Dur(b)}{note}.");
+        OpenMarked();
+    }
+
+    private void OpenMarked()
+    {
+        if (_doc is null || !Timeline.HasMarks) return;
+        SaveFragmentRange(Timeline.MarkIn, Timeline.MarkOut, _marksName ?? "Отрезок", false, true, _doc.State.GetTracks().FirstOrDefault(t => t.MarkerId is not null && t.MarkerId == _marksFor));
+    }
+
+    private void ClearMarks()
+    {
+        _marksFor = null;
+        _marksName = null;
+        Timeline.SetMarks(-1, -1);
+    }
+
+    /// <summary>Возвращает метки на уже обозначенный или экспортированный отрезок, чтобы его переделать.</summary>
+    private void MarksFrom(Track t)
+    {
+        StopPlayback();
+        Timeline.SetCursor(t.Start, true, false);
+        Timeline.SetMarks(t.Start, t.End);
+        _marksFor = t.MarkerId;
+        Timeline.ZoomToRange(t.Start, t.End);
+        Notify($"Метки стоят по отрезку «{t.Name}». Сдвиньте их мышью и нажмите M — отрезок откроется.");
+    }
+
+    /// <summary>Метки едут вместе со звуком, когда из лекции вырезают участок или вставляют новый.</summary>
+    private bool ApplyShift(EditState next, string name, Func<long, long> map)
+    {
+        long a = Timeline.MarkIn, b = Timeline.MarkOut;
+        if (!Apply(next, name)) return false;
+        if (a < 0) return true;
+        a = map(a);
+        if (b >= 0) b = map(b);
+        if (b == a) ClearMarks(); else Timeline.SetMarks(a, b);
+        return true;
+    }
+
+    private static Func<long, long> Cutting(long a, long b) => p => p <= a ? p : p <= b ? a : p - (b - a);
+    private static Func<long, long> Inserting(long at, long length) => p => p >= at ? p + length : p;
 
     /// <summary>Разметка вопросов локальной моделью: результат — обычные редактируемые отрезки.</summary>
     private async void AiMarkQuestions()
@@ -665,7 +766,7 @@ public partial class MainWindow
         }
         if (!ReferenceEquals(doc.State, st)) { Notify("Проект изменился во время разметки — результат не применён."); return; }
         if (!Apply(EditEngine.AddRegions(st, found, dlg.ReplaceExisting), $"Разметка вопросов ИИ: {found.Count} отрезков")) return;
-        Timeline.MarkIn = -1;
+        ClearMarks();
         Timeline.ClearSelection();
         if (TracksPanel.Visibility != Visibility.Visible) { TracksPanel.Visibility = Visibility.Visible; UpdateTracksPanel(); }
         Notify($"Модель предложила отрезков: {found.Count} (за {sw.Elapsed.TotalSeconds:0} с). Проверьте границы на слух и поправьте флажки мышью; правая кнопка по отрезку — «Открыть в отдельном окне». Ctrl+Z отменяет всю разметку.");
@@ -711,15 +812,16 @@ public partial class MainWindow
 
     private void RegionFromSelection()
     {
-        if (_doc is null || !Timeline.HasSelection) return;
-        CreateRegion(Timeline.SelStart, Timeline.SelEnd);
+        if (_doc is null) return;
+        if (Timeline.HasSelection) CreateRegion(Timeline.SelStart, Timeline.SelEnd);
+        else if (Timeline.HasMarks) CreateRegion(Timeline.MarkIn, Timeline.MarkOut);
     }
 
     private void CreateRegion(long a, long b)
     {
         if (_doc is null) return;
         if (!Apply(EditEngine.AddRegion(_doc.State, a, b), $"Отрезок {TimeFmt.Hms(_doc.ToSec(a))}–{TimeFmt.Hms(_doc.ToSec(b))}")) return;
-        Timeline.MarkIn = -1;
+        ClearMarks();
         Timeline.SetSelection(a, b);
         if (TracksPanel.Visibility != Visibility.Visible) { TracksPanel.Visibility = Visibility.Visible; UpdateTracksPanel(); }
         Notify($"Отрезок {Dur(a)} – {Dur(b)} ({Dur(b - a)}) добавлен в список справа. Пробел — прослушать, «Экспорт…» — открыть его с текстом. Звук лекции не изменён.");
@@ -730,7 +832,7 @@ public partial class MainWindow
     {
         if (_doc is null || _busy) return;
         Timeline.SetSelection(t.Start, t.End);
-        SaveFragmentRange(t.Start, t.End, t.Name, false);
+        SaveFragmentRange(t.Start, t.End, t.Name, false, false, t);
     }
 
     private void RemoveMarkerAtCursor()
@@ -790,6 +892,8 @@ public partial class MainWindow
             to = Timeline.SelEnd;
             if (from < loopStart || from >= to) from = loopStart;
         }
+        // внутри обозначенного отрезка запись останавливается точно на метке конца — слышно, что попадёт в файл
+        else if (Timeline.HasMarks && from >= Timeline.MarkIn && from < Timeline.MarkOut) (loopStart, to) = (Timeline.MarkIn, Timeline.MarkOut);
         BeginPlayback(() => _player.Play(_doc.State, _doc.Pcm, from, to, _loop, loopStart));
     }
 
@@ -860,14 +964,20 @@ public partial class MainWindow
         pos = Math.Clamp(pos, 0, _doc.State.Length);
         bool playing = _player.IsPlaying && !_player.IsFilePreview;
         Timeline.SetCursor(pos);
-        if (playing) StartPlay(pos); else if (_player.IsActive) StopPlayback();
+        if (playing) { StartPlay(pos); NoteSeek(pos); } else if (_player.IsActive) StopPlayback();
     }
 
     private void OnUserSeek(long pos)
     {
         if (_doc is null) return;
-        if (_player.IsPlaying && !_player.IsFilePreview) StartPlay(pos);
+        if (_player.IsPlaying && !_player.IsFilePreview) { StartPlay(pos); NoteSeek(pos); }
         else if (_player.IsActive) StopPlayback();
+    }
+
+    private void NoteSeek(long pos)
+    {
+        _seekPos = pos;
+        _seekClock.Restart();
     }
 
     // ================= Эффекты и справка =================

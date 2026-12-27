@@ -30,15 +30,15 @@ public sealed class SettingsDialog : ThemedWindow
         }
 
         body.Children.Add(Ui.Header("Файлы"));
-        var open = new CheckBox { Content = "Открывать файлы .amtrack двойным щелчком", IsChecked = App.Settings.OpenTrackFiles };
+        var open = new CheckBox { Content = "Открывать файлы .amtrack в плеере", IsChecked = App.Settings.OpenTrackFiles };
         open.Click += (_, _) =>
         {
             App.Settings.OpenTrackFiles = open.IsChecked == true;
             App.Settings.Save();
-            if (!App.Settings.Transient) TrackFileType.Apply(App.Settings.OpenTrackFiles);
+            if (!App.Settings.Transient) TrackFileType.ApplyPlayer(App.Settings.OpenTrackFiles);
         };
         body.Children.Add(open);
-        body.Children.Add(Ui.Text("Значок у этих файлов есть всегда. Пока галочка снята, они открываются только из самого плеера.", 12.5, true).Margin(28, 4, 0, 0));
+        body.Children.Add(Ui.Text("Двойной щелчок по файлу запускает плеер. Если на компьютере есть редактор AudioMark, двойной щелчок открывает файл в нём, а плеер остаётся в меню правой кнопки: «Прослушать в AudioMark Плеере».", 12.5, true).Margin(28, 4, 0, 0));
 
         body.Children.Add(Ui.Header("Пароли к отрезкам"));
         var state = Ui.Text("", 13, true);

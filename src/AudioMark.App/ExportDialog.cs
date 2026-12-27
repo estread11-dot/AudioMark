@@ -136,6 +136,8 @@ public sealed class ExportRequest
     public required List<SavePlan> Plans { get; init; }
     public required EncodeSettings Encode { get; init; }
     public EffectSettings? Effects { get; init; }
+    /// <summary>Прежние файлы переделанного отрезка, которые нужно убрать после сохранения.</summary>
+    public IReadOnlyList<string> Replaces { get; init; } = [];
 }
 
 /// <summary>Диалог «Сохранить фрагмент» / «Вырезать и сохранить» / «Экспорт».</summary>
@@ -143,7 +145,7 @@ public sealed class ExportDialog : ThemedWindow
 {
     private readonly Document _doc;
     private readonly ExportMode _mode;
-    private readonly long _selA, _selB;
+    private long _selA, _selB;
     private readonly TextBox _name = new(), _audioDir, _textDir;
     private readonly FormatPanel _format;
     private readonly CheckBox _txt = new() { Content = "TXT (текст с исходными таймкодами)" }, _srt = new() { Content = "SRT" }, _vtt = new() { Content = "VTT" },
@@ -156,11 +158,20 @@ public sealed class ExportDialog : ThemedWindow
     private readonly TextBlock _lock = Ui.Text("", 12, true);
     private readonly FragmentPreview? _fragPreview;
     private readonly PreviewHost? _host;
+    private readonly CheckBox _replace = new();
+    private readonly List<string> _previous;
+    private readonly TextBlock _info = Ui.Text("", 13, true);
+    private readonly TextBox _link = new() { IsReadOnly = true };
 
     public ExportRequest? Result { get; private set; }
+    /// <summary>Границы отрезка; в этом окне их можно подвинуть.</summary>
+    public (long A, long B) Range => (_selA, _selB);
+    internal FragmentPreview? Preview => _fragPreview;
+    internal TextBox NameBox => _name;
 
-    public ExportDialog(Window owner, Document doc, ExportMode mode, long selA, long selB, string defaultName, Func<Window, bool>? editText = null, PreviewHost? host = null)
+    public ExportDialog(Window owner, Document doc, ExportMode mode, long selA, long selB, string defaultName, Func<Window, bool>? editText = null, PreviewHost? host = null, IReadOnlyList<string>? previous = null)
     {
+        _previous = previous?.Where(File.Exists).ToList() ?? [];
         _doc = doc;
         _mode = mode;
         _selA = selA;
@@ -182,6 +193,7 @@ public sealed class ExportDialog : ThemedWindow
         {
             body.Children.Add(Ui.Header("Что экспортировать").Margin(0, 0, 0, 6));
             var tracks = st.GetTracks();
+            bool fresh = tracks.Any(t => !t.Done); // уже экспортированные отрезки заново не предлагаются
             _scopeSel.Content = hasSel ? $"Выделенный участок ({TimeFmt.Hms(doc.ToSec(selB - selA))})" : "Выделенный участок (нет выделения)";
             _scopeSel.IsEnabled = hasSel;
             _scopeTracks.Content = $"Размеченные отрезки ({tracks.Count})";
@@ -191,7 +203,7 @@ public sealed class ExportDialog : ThemedWindow
             body.Children.Add(_scopeTracks);
             foreach (var t in tracks)
             {
-                var cb = new CheckBox { IsChecked = true, Margin = new Thickness(0, 2, 0, 2), Content = $"{t.Index:00}. {t.Name}   ·   {TimeFmt.Hms(doc.ToSec(t.Start))} – {TimeFmt.Hms(doc.ToSec(t.End))}   ·   {TimeFmt.Hms(doc.ToSec(t.Length))}" };
+                var cb = new CheckBox { IsChecked = !fresh || !t.Done, Margin = new Thickness(0, 2, 0, 2), Content = $"{t.Index:00}. {t.Name}   ·   {TimeFmt.Hms(doc.ToSec(t.Start))} – {TimeFmt.Hms(doc.ToSec(t.End))}   ·   {TimeFmt.Hms(doc.ToSec(t.Length))}" + (t.Done ? "   ·   уже экспортирован" : "") };
                 cb.Checked += (_, _) => Refresh();
                 cb.Unchecked += (_, _) => Refresh();
                 _tracks.Add((cb, t));
@@ -205,29 +217,22 @@ public sealed class ExportDialog : ThemedWindow
         }
         else
         {
-            var ranges = EditEngine.SourceRanges(st, selA, selB);
-            body.Children.Add(Ui.Text(
-                (mode == ExportMode.CutFragment
-                    ? "Сначала будут записаны и проверены аудио и текст. Только после успешной записи обоих файлов участок вырезается из проекта.\n"
-                    : "Выделенный звук и текст сохраняются в файлы. Лекция в проекте не изменяется.\n") +
-                $"Время в оригинальной лекции: {string.Join("; ", ranges.Select(r => TextExport.RangeText(r, R)))}" +
-                (ranges.Count > 1 ? $"  (фрагмент составлен из {ranges.Count} несмежных участков)" : "") +
-                $"\nДлительность: {TimeFmt.Hms(doc.ToSec(selB - selA))}", 13, true).Margin(0, 0, 0, 10));
+            body.Children.Add(_info.Margin(0, 0, 0, 10));
+            ShowRange();
             _name.Text = defaultName;
             _name.TextChanged += (_, _) => Refresh();
             body.Children.Add(Ui.Row("Название фрагмента", _name));
-            if (ranges.Count > 0 && YoutubeLink.At(doc.SourceUrl, doc.ToSec(ranges[0].Start)) is { } link)
+            if (_link.Text.Length > 0)
             {
                 // ссылка открывает ролик на YouTube с начала этого отрезка; она же попадёт в текстовый файл
                 var lg = new Grid();
                 lg.ColumnDefinitions.Add(new ColumnDefinition());
                 lg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                var lb = new TextBox { Text = link, IsReadOnly = true };
-                lg.Children.Add(lb);
+                lg.Children.Add(_link);
                 Button? copy = null;
                 copy = Ui.Button("Скопировать", () =>
                 {
-                    try { Clipboard.SetText(link); copy!.Content = "Скопировано"; }
+                    try { Clipboard.SetText(_link.Text); copy!.Content = "Скопировано"; }
                     catch (System.Runtime.InteropServices.ExternalException) { copy!.Content = "Буфер занят"; }
                 });
                 lg.Children.Add(copy.At(0, 1));
@@ -295,6 +300,13 @@ public sealed class ExportDialog : ThemedWindow
 
         body.Children.Add(Ui.Header("Имена файлов"));
         body.Children.Add(_preview);
+        if (_previous.Count > 0)
+        {
+            _replace.Content = Ui.Text("Заменить прежний файл: " + Path.GetFileName(_previous[0]), 13);
+            _replace.IsChecked = true;
+            _replace.ToolTip = "Этот отрезок уже экспортировали. Прежний файл уйдёт в корзину Windows, когда новый будет записан";
+            body.Children.Add(_replace.Margin(0, 8, 0, 0));
+        }
 
         var ok = Ui.Button(mode switch { ExportMode.CutFragment => "Сохранить и вырезать", ExportMode.Fragment => "Экспортировать", _ => "Экспортировать" }, Accept, true);
         ok.IsDefault = true;
@@ -304,6 +316,7 @@ public sealed class ExportDialog : ThemedWindow
             // Окно фрагмента: слева волна и текст отрезка, справа — параметры сохранения.
             Width = Math.Min(1500, SystemParameters.WorkArea.Width - 40);
             _fragPreview = new FragmentPreview(doc, selA, selB, host) { Height = Math.Clamp(SystemParameters.WorkArea.Height - 190, 560, 760), Margin = new Thickness(0, 0, 22, 0) };
+            _fragPreview.RangeChanged += () => { (_selA, _selB) = (_fragPreview.A, _fragPreview.B); ShowRange(); Refresh(); };
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition());
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(590) });
@@ -318,6 +331,19 @@ public sealed class ExportDialog : ThemedWindow
             Refresh();
             if (mode != ExportMode.Export) { _name.Focus(); _name.SelectAll(); }
         };
+    }
+
+    /// <summary>Время отрезка в лекции, его длина и ссылка — по нынешним границам.</summary>
+    private void ShowRange()
+    {
+        var ranges = EditEngine.SourceRanges(_doc.State, _selA, _selB);
+        _info.Text = (_mode == ExportMode.CutFragment
+                ? "Сначала будут записаны и проверены аудио и текст. Только после успешной записи обоих файлов участок вырезается из проекта.\n"
+                : "Выделенный звук и текст сохраняются в файлы. Лекция в проекте не изменяется.\n") +
+            $"Время в оригинальной лекции: {string.Join("; ", ranges.Select(r => TextExport.RangeText(r, _doc.SampleRate)))}" +
+            (ranges.Count > 1 ? $"  (фрагмент составлен из {ranges.Count} несмежных участков)" : "") +
+            $"\nДлительность: {TimeFmt.Hms(_doc.ToSec(_selB - _selA))}";
+        _link.Text = ranges.Count > 0 ? YoutubeLink.At(_doc.SourceUrl, _doc.ToSec(ranges[0].Start)) ?? "" : "";
     }
 
     private (double, int) CurrentDuration()
@@ -336,8 +362,8 @@ public sealed class ExportDialog : ThemedWindow
         var enc = _format?.Settings ?? App.Settings.Encode;
         var text = CurrentText();
         var plans = new List<SavePlan>();
-        SavePlan Make(long a, long b, string name, int? no = null, int? total = null, string? prefix = null, bool range = true) =>
-            FragmentSaver.Plan(st, R, a, b, name, _doc.Title, ad, td, enc, text, _doc.SubtitleKind, no, total, prefix, range, _doc.SourceUrl, key);
+        SavePlan Make(long a, long b, string name, int? no = null, int? total = null, string? prefix = null, bool range = true, int? marker = null) =>
+            FragmentSaver.Plan(st, R, a, b, name, _doc.Title, ad, td, enc, text, _doc.SubtitleKind, no, total, prefix, range, _doc.SourceUrl, key, marker);
 
         if (_mode != ExportMode.Export)
         {
@@ -351,7 +377,7 @@ public sealed class ExportDialog : ThemedWindow
         {
             var all = st.GetTracks();
             foreach (var (box, t) in _tracks)
-                if (box.IsChecked == true) plans.Add(Make(t.Start, t.End, t.Name, t.Index, all.Count, $"{t.Index:00} "));
+                if (box.IsChecked == true) plans.Add(Make(t.Start, t.End, t.Name, t.Index, all.Count, $"{t.Index:00} ", marker: t.MarkerId));
         }
         return plans;
     }
@@ -371,7 +397,7 @@ public sealed class ExportDialog : ThemedWindow
         _preview.Text = string.Join("\n", lines);
     }
 
-    private void Accept()
+    internal void Accept()
     {
         if (_mode != ExportMode.Export && _name.Text.Trim().Length == 0)
         {
@@ -405,7 +431,9 @@ public sealed class ExportDialog : ThemedWindow
             Dialogs.Info(this, Title, "Несколько треков получают одинаковое имя файла:\n" + Path.GetFileName(dup.Key) + "\n\nДайте трекам разные названия.");
             return;
         }
-        var existing = plans.SelectMany(p => p.ExistingFiles()).ToList();
+        // о файле, который и так переделывают, второй раз не спрашиваем
+        List<string> replaces = _replace.IsChecked == true ? _previous : [];
+        var existing = plans.SelectMany(p => p.ExistingFiles()).Except(replaces, StringComparer.OrdinalIgnoreCase).ToList();
         if (existing.Count > 0 && !Dialogs.Confirm(this, "Файлы уже существуют",
                 "Следующие файлы уже существуют и будут заменены:\n\n" + string.Join("\n", existing.Take(12).Select(Path.GetFileName)) +
                 (existing.Count > 12 ? $"\n… и ещё {existing.Count - 12}" : "") + "\n\nЗаменить их?", "Заменить"))
@@ -422,6 +450,7 @@ public sealed class ExportDialog : ThemedWindow
         {
             Plans = plans,
             Encode = _format.Settings.Clone(),
+            Replaces = replaces,
             Effects = _doc.Effects.Any && _fx.IsChecked == true ? _doc.Effects.Clone() : null
         };
         Close();

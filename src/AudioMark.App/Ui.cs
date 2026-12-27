@@ -31,6 +31,9 @@ public static class Icons
         ["delete"] = ("M5,7 H19 M10,7 V4 H14 V7 M7,7 L8,20 H16 L17,7 M10.5,10.5 V16.5 M13.5,10.5 V16.5", false),
         ["split"] = ("M12,3 V21 M8,8.5 L4.5,12 L8,15.5 M16,8.5 L19.5,12 L16,15.5", false),
         ["marker"] = ("M6,21 V4 M6,5 H18 L15,9 L18,13 H6", false),
+        ["flagin"] = ("M5,21 V4 M5,5 H18 L15,9 L18,13 H5 M9,18.5 H19 M16.5,16 L19,18.5 L16.5,21", false),
+        ["flagout"] = ("M19,21 V4 M19,5 H6 L9,9 L6,13 H19 M15,18.5 H5 M7.5,16 L5,18.5 L7.5,21", false),
+        ["flagoff"] = ("M6,21 V4 M6,5 H18 L15,9 L18,13 H6 M12,15.5 L18,21.5 M18,15.5 L12,21.5", false),
         ["savefrag"] = ("M12,4 V15 M8,11 L12,15 L16,11 M5,19 H19", false),
         ["cutsave"] = ("M12,3 V12 M8.5,8.5 L12,12 L15.5,8.5 M4,16 H9 M15,16 H20 M4,20 H20 M9,14 V18 M15,14 V18", false),
         ["export"] = ("M12,15 V4 M8,8 L12,4 L16,8 M5,13 V19 H19 V13", false),
@@ -217,7 +220,7 @@ public class ThemedWindow : Window
         Width = width;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize;
-        ShowInTaskbar = false;
+        ShowInTaskbar = owner is not { IsVisible: true }; // окно без главного иначе нельзя найти, если его закрыли другие окна
         if (owner is not null && owner.IsVisible)
         {
             Owner = owner;

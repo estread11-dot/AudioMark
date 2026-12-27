@@ -5,7 +5,7 @@ using AudioMark.Core;
 
 namespace AudioMark.App;
 
-/// <summary>Ввод пароля к файлам .amtrack. Подошедший пароль запоминается в настройках плеера.</summary>
+/// <summary>Ввод пароля к файлам .amtrack. Подошедший пароль запоминается.</summary>
 public sealed class PasswordDialog : ThemedWindow
 {
     /// <summary>Пароль подошёл и сохранён.</summary>
@@ -13,7 +13,7 @@ public sealed class PasswordDialog : ThemedWindow
 
     /// <param name="files">Закрытые файлы: пароль должен подойти хотя бы к одному. Если их ещё нет, пароль просто запоминается.</param>
     /// <param name="title">Название отрезка, который открывают; null — пароль вводят заранее или для всех.</param>
-    public PasswordDialog(Window owner, IReadOnlyList<string> files, string? title)
+    public PasswordDialog(Window? owner, IReadOnlyList<string> files, string? title)
     {
         SetupDialog(owner, "Пароль к отрезкам", 520);
         var body = new StackPanel();

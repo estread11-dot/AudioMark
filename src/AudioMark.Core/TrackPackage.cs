@@ -62,6 +62,14 @@ public static class TrackPackage
         ExtractAudio(fs, target);
     }
 
+    /// <summary>Ключ, которым закрыт файл (чтобы сохранить его с тем же паролем); null — файл без пароля.</summary>
+    /// <exception cref="TrackLockedException">Нужен пароль, которого нет среди <see cref="TrackPasswords"/>.</exception>
+    public static TrackKey? KeyOf(string path)
+    {
+        using var fs = File.OpenRead(path);
+        return ReadLock(fs) is { } l ? TrackPasswords.Find(l.Salt, l.Iterations, l.Check) ?? throw new TrackLockedException() : null;
+    }
+
     /// <summary>Подходит ли пароль к файлу. Файл без пароля открывается с любым.</summary>
     public static bool Opens(Stream s, string password)
     {

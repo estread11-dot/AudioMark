@@ -1,7 +1,7 @@
 ﻿; Установщик «AudioMark Плеер» (Inno Setup 6). Сборка: build.ps1
 ; Отдельная программа со своим идентификатором: ставится и удаляется независимо от AudioMark.
 #ifndef AppVersion
-  #define AppVersion "1.8.1"
+  #define AppVersion "1.8.2"
 #endif
 
 [Setup]
@@ -50,10 +50,10 @@ Name: "startmenuicon"; Description: "Создать ярлык в меню «П�
 Source: "..\build\publish-player\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Registry]
-; Значок файлов .amtrack. Открытие двойным щелчком включается в настройках самого плеера.
+; Значок файлов .amtrack. Открытие в плеере включается в его настройках.
 Root: HKA; Subkey: "Software\Classes\.amtrack"; ValueType: string; ValueData: "AudioMark.Track"; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Classes\AudioMark.Track"; ValueType: string; ValueData: "Отрезок AudioMark"; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Classes\AudioMark.Track\DefaultIcon"; ValueType: string; ValueData: "{app}\amtrack.ico"
+Root: HKA; Subkey: "Software\Classes\AudioMark.Track\DefaultIcon"; ValueType: string; ValueData: "{app}\amtrack-2.ico"
 
 [Icons]
 Name: "{autoprograms}\AudioMark Плеер"; Filename: "{app}\AudioMarkPlayer.exe"; Tasks: startmenuicon

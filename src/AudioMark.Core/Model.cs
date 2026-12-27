@@ -38,7 +38,9 @@ public sealed record CueWord(long Offset, string Text);
 /// Отрезок, размеченный вручную двумя метками: от Pos (начало) до End (конец), с названием.
 /// End == 0 встречается только в проектах старых версий (там метка была границей трека).
 /// </summary>
-public sealed record Marker(int Id, long Pos, string Name, long End = 0);
+/// <param name="Done">След экспортированного отрезка: на шкале он серый, к нему можно вернуться и переделать.</param>
+/// <param name="Files">Какие файлы получились при экспорте (чтобы заменить их после переделки).</param>
+public sealed record Marker(int Id, long Pos, string Name, long End = 0, bool Done = false, IReadOnlyList<string>? Files = null);
 
 /// <summary>Диапазон на шкале ОРИГИНАЛЬНОЙ лекции (в кадрах исходника).</summary>
 public readonly record struct SourceRange(long Start, long End)
@@ -46,7 +48,7 @@ public readonly record struct SourceRange(long Start, long End)
     public long Length => End - Start;
 }
 
-public sealed record Track(int Index, string Name, long Start, long End, int? MarkerId)
+public sealed record Track(int Index, string Name, long Start, long End, int? MarkerId, bool Done = false, IReadOnlyList<string>? Files = null)
 {
     public long Length => End - Start;
 }
@@ -157,7 +159,7 @@ public sealed class EditState
         {
             long end = Math.Min(m.End, Length);
             if (end <= m.Pos) continue;
-            result.Add(new Track(idx++, m.Name, m.Pos, end, m.Id));
+            result.Add(new Track(idx++, m.Name, m.Pos, end, m.Id, m.Done, m.Files));
         }
         return result;
     }

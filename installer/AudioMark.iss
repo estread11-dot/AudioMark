@@ -1,7 +1,7 @@
 ﻿; Установщик редактора AudioMark (Inno Setup 6). Сборка: build.ps1
 ; Плеер ставится отдельно (AudioMarkPlayer.iss): каждый качает только то, что ему нужно.
 #ifndef AppVersion
-  #define AppVersion "1.8.1"
+  #define AppVersion "1.8.2"
 #endif
 
 [Setup]
@@ -50,11 +50,12 @@ Name: "assoc"; Description: "Открывать проекты AudioMark (.ampro
 
 [Files]
 Source: "..\build\publish\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
-Source: "..\assets\icon\amtrack.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
 ; до 1.7.0 плеер шёл вместе с редактором: при обновлении прежняя копия убирается
 Type: filesandordirs; Name: "{app}\player"
+; прежний рисунок значка .amtrack
+Type: files; Name: "{app}\amtrack.ico"
 
 [Icons]
 Name: "{autoprograms}\AudioMark"; Filename: "{app}\AudioMark.exe"; Tasks: startmenuicon
@@ -65,10 +66,13 @@ Root: HKA; Subkey: "Software\Classes\.amproj"; ValueType: string; ValueData: "Au
 Root: HKA; Subkey: "Software\Classes\AudioMark.Project"; ValueType: string; ValueData: "Проект AudioMark"; Flags: uninsdeletekey; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\AudioMark.Project\DefaultIcon"; ValueType: string; ValueData: "{app}\AudioMark.exe,0"; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\AudioMark.Project\shell\open\command"; ValueType: string; ValueData: """{app}\AudioMark.exe"" ""%1"""; Tasks: assoc
-; Значок файлов .amtrack, которые создаёт редактор. Открытие двойным щелчком включается в настройках плеера.
+; Файлы .amtrack: значок и двойной щелчок, который открывает отрезок в редакторе (выключается в меню «Файл»).
 Root: HKA; Subkey: "Software\Classes\.amtrack"; ValueType: string; ValueData: "AudioMark.Track"; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Classes\AudioMark.Track"; ValueType: string; ValueData: "Отрезок AudioMark"; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Classes\AudioMark.Track\DefaultIcon"; ValueType: string; ValueData: "{app}\amtrack.ico"
+Root: HKA; Subkey: "Software\Classes\AudioMark.Track\DefaultIcon"; ValueType: string; ValueData: "{app}\amtrack-2.ico"
+Root: HKA; Subkey: "Software\Classes\AudioMark.Track\shell"; ValueType: string; ValueData: "edit"
+Root: HKA; Subkey: "Software\Classes\AudioMark.Track\shell\edit"; ValueType: string; ValueData: "Изменить в AudioMark"
+Root: HKA; Subkey: "Software\Classes\AudioMark.Track\shell\edit\command"; ValueType: string; ValueData: """{app}\AudioMark.exe"" ""%1"""
 
 [Run]
 Filename: "{app}\AudioMark.exe"; Description: "Запустить AudioMark"; Flags: nowait postinstall skipifsilent
@@ -95,7 +99,7 @@ begin
   if (CurStep = ssPostInstall)
     and RegQueryStringValue(HKCU, 'Software\Classes\AudioMark.Track\shell\open\command', '', Command)
     and (Pos(Lowercase(ExpandConstant('{app}\player\')), Lowercase(Command)) > 0) then
-    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\AudioMark.Track\shell');
+    RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\AudioMark.Track\shell\open');
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
