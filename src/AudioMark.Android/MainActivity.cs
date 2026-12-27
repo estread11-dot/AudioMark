@@ -36,7 +36,9 @@ public sealed class MainActivity : Activity
     private string _query = "";
     private bool _playerScreen;
     private bool _scanning, _scanAgain;
-    private static bool _restored; // последний отрезок восстанавливается один раз за запуск
+    private bool _restored; // последний отрезок восстанавливается один раз за запуск
+    /// <summary>Приложение сейчас на экране.</summary>
+    public static bool Visible { get; private set; }
     private long _lastAutoSync = -60_000;
     private Action<string, string>? _fillCloud; // поля открытого окна «Облако»
     private Action<string>? _fillPassword; // поле открытого окна «Пароль»
@@ -96,6 +98,18 @@ public sealed class MainActivity : Activity
         PhoneUpdate.Changed -= OnUpdateChanged;
         StopTick();
         base.OnDestroy();
+    }
+
+    protected override void OnStart()
+    {
+        base.OnStart();
+        Visible = true;
+    }
+
+    protected override void OnStop()
+    {
+        Visible = false;
+        base.OnStop();
     }
 
     protected override void OnResume()

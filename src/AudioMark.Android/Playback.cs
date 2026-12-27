@@ -234,6 +234,18 @@ public static class Player
         if (mp is null) return;
         try { mp.Release(); } catch (Java.Lang.Exception) { /* уже освобождён */ }
     }
+
+    /// <summary>Закрывает плеер совсем: место в отрезке запоминается, расшифрованный звук удаляется.</summary>
+    public static void Close()
+    {
+        bool had = Current is not null;
+        _playWhenReady = false;
+        Release();
+        Index = -1;
+        if (_app is { } app)
+            foreach (var f in new Java.IO.File(app.CacheDir, "audio").ListFiles() ?? []) f.Delete();
+        if (had) Changed?.Invoke();
+    }
 }
 
 /// <summary>
@@ -280,6 +292,8 @@ public sealed class PlaybackService : Service
 
     public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
     {
+        if (intent?.Action == ActionStop) { CloseApp(); return StartCommandResult.NotSticky; }
+        if (_session is not null) _session.Active = true;
         // служба, запущенная как фоновая, обязана сразу показать уведомление
         Show(true);
         switch (intent?.Action)
@@ -287,17 +301,33 @@ public sealed class PlaybackService : Service
             case ActionToggle: Player.Toggle(this); break;
             case ActionNext: Player.Step(this, 1); break;
             case ActionPrev: Player.Step(this, -1); break;
-            case ActionStop: Player.Pause(); Quit(); return StartCommandResult.NotSticky;
         }
         if (Player.Current is null) { Quit(); return StartCommandResult.NotSticky; }
         return StartCommandResult.NotSticky;
     }
 
+    /// <summary>
+    /// Закрывает плеер и убирает его карточку из шторки. На паузе уведомление уже отвязано от службы,
+    /// и StopForeground его не трогает — поэтому оно снимается отдельно, иначе висело бы и без приложения.
+    /// </summary>
     private void Quit()
     {
+        Player.Close();
+        if (_session is not null) _session.Active = false;
         StopForeground(StopForegroundFlags.Remove);
         _foreground = false;
+        RemoveCard();
         StopSelf();
+    }
+
+    private void RemoveCard() => ((NotificationManager)GetSystemService(NotificationService)!).Cancel(NoteId);
+
+    /// <summary>«Закрыть» на карточке или смахнутое уведомление. Приложение, которого нет на экране, уходит и из списка недавних.</summary>
+    internal void CloseApp()
+    {
+        Quit();
+        if (MainActivity.Visible) return;
+        foreach (var task in ((ActivityManager)GetSystemService(ActivityService)!).AppTasks ?? []) task.FinishAndRemoveTask();
     }
 
     private void Update()
@@ -321,7 +351,9 @@ public sealed class PlaybackService : Service
                 .PutString(MediaMetadata.MetadataKeyArtist, sub)!
                 .PutLong(MediaMetadata.MetadataKeyDuration, Player.DurationMs)!.Build());
             _session.SetPlaybackState(new PlaybackState.Builder()
-                .SetActions(PlaybackState.ActionPlay | PlaybackState.ActionPause | PlaybackState.ActionPlayPause | PlaybackState.ActionSkipToNext | PlaybackState.ActionSkipToPrevious | PlaybackState.ActionSeekTo)!
+                .SetActions(PlaybackState.ActionPlay | PlaybackState.ActionPause | PlaybackState.ActionPlayPause | PlaybackState.ActionSkipToNext | PlaybackState.ActionSkipToPrevious | PlaybackState.ActionSeekTo | PlaybackState.ActionStop)!
+                // начиная с Android 13 кнопки карточки берутся отсюда, а не из уведомления
+                .AddCustomAction(new PlaybackState.CustomAction.Builder(ActionStop, "Закрыть", Resource.Drawable.ic_close).Build())!
                 .SetState(Player.Playing ? PlaybackStateCode.Playing : PlaybackStateCode.Paused, Player.PositionMs, Player.Playing ? Player.Speed : 0f)!.Build());
         }
         var open = PendingIntent.GetActivity(this, 0, new Intent(this, typeof(MainActivity)).AddFlags(ActivityFlags.SingleTop), PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
@@ -336,6 +368,7 @@ public sealed class PlaybackService : Service
             .AddAction(new Notification.Action.Builder(Android.Graphics.Drawables.Icon.CreateWithResource(this, Android.Resource.Drawable.IcMediaPrevious), "Предыдущий", Action(ActionPrev, 1)).Build())!
             .AddAction(new Notification.Action.Builder(Android.Graphics.Drawables.Icon.CreateWithResource(this, Player.Playing ? Android.Resource.Drawable.IcMediaPause : Android.Resource.Drawable.IcMediaPlay), Player.Playing ? "Пауза" : "Играть", Action(ActionToggle, 2)).Build())!
             .AddAction(new Notification.Action.Builder(Android.Graphics.Drawables.Icon.CreateWithResource(this, Android.Resource.Drawable.IcMediaNext), "Следующий", Action(ActionNext, 3)).Build())!
+            .AddAction(new Notification.Action.Builder(Android.Graphics.Drawables.Icon.CreateWithResource(this, Resource.Drawable.ic_close), "Закрыть", Action(ActionStop, 5)).Build())!
             .SetStyle(new Notification.MediaStyle().SetMediaSession(_session?.SessionToken)!.SetShowActionsInCompactView(0, 1, 2))!;
         var note = b.Build()!;
         // Из фона Android 12+ не даёт поднимать службу заново — приложение падало, когда отрезок доигрывал
@@ -361,7 +394,7 @@ public sealed class PlaybackService : Service
     public override void OnTaskRemoved(Intent? rootIntent)
     {
         // приложение смахнули из списка недавних: на паузе плеер закрывается, при воспроизведении продолжает играть
-        if (!Player.Playing) { Player.Release(); Quit(); }
+        if (!Player.Playing && !Player.Starting) Quit();
         base.OnTaskRemoved(rootIntent);
     }
 
@@ -371,6 +404,7 @@ public sealed class PlaybackService : Service
         if (_noisy is not null) UnregisterReceiver(_noisy);
         if (_focus is not null) _audio?.AbandonAudioFocusRequest(_focus);
         _session?.Release();
+        RemoveCard(); // без службы кнопки карточки не работают
         base.OnDestroy();
     }
 
@@ -381,7 +415,8 @@ public sealed class PlaybackService : Service
         public override void OnSkipToNext() => Player.Step(svc, 1);
         public override void OnSkipToPrevious() => Player.Step(svc, -1);
         public override void OnSeekTo(long pos) => Player.Seek((int)pos);
-        public override void OnStop() => Player.Pause();
+        public override void OnStop() => svc.CloseApp();
+        public override void OnCustomAction(string action, Bundle? extras) { if (action == ActionStop) svc.CloseApp(); }
     }
 
     /// <summary>Наушники отключили — ставим паузу, чтобы звук не пошёл из динамика.</summary>
