@@ -10,6 +10,8 @@ internal static class PhoneCloud
     /// <summary>Что сейчас происходит или чем кончилась последняя попытка.</summary>
     public static string Status { get; private set; } = "";
     public static event Action? Changed;
+    /// <summary>Компьютер передал пароль: закрытые отрезки можно открыть, список пора перечитать.</summary>
+    public static bool NewPasswords { get; private set; }
 
     /// <summary>Папка отрезков с компьютера: внутри собственной папки приложения, синхронизация распоряжается ею целиком.</summary>
     private static string Folder(Context c) => System.IO.Path.Combine(c.GetExternalFilesDir(null)!.AbsolutePath, "cloud");
@@ -28,6 +30,12 @@ internal static class PhoneCloud
             var progress = new Progress<string>(s => { if (Busy) { Status = s; Changed?.Invoke(); } });
             var r = await Task.Run(() => CloudClient.SyncAsync(code, address, folder, progress, CancellationToken.None));
             Prefs.SetCloudAddress(app, r.Address);
+            NewPasswords = false;
+            foreach (var p in r.Passwords.Where(p => !TrackPasswords.All.Contains(TrackPassword.Normalize(p))))
+            {
+                Prefs.AddTrackPassword(app, p);
+                NewPasswords = true;
+            }
             Status = r.Downloaded == 0 && r.Removed == 0
                 ? $"Всё актуально. Компьютер: {r.Server}."
                 : $"Получено файлов: {r.Downloaded}" + (r.Removed > 0 ? $", убрано: {r.Removed}" : "") + $". Компьютер: {r.Server}.";

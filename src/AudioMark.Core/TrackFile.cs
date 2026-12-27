@@ -8,6 +8,7 @@ namespace AudioMark.Core;
 /// <summary>
 /// Готовый файл отрезка (.amtrack), открытый для правки: можно подрезать начало и конец, исправить текст и название и
 /// сохранить обратно. Звук не кодируется заново, а пароль, которым файл закрыт, остаётся прежним.
+/// Если нашлась исходная лекция, видна она вся, и отрезок можно ещё и удлинить.
 /// </summary>
 public sealed class TrackFile : IDisposable
 {
@@ -15,6 +16,7 @@ public sealed class TrackFile : IDisposable
     private readonly JsonObject _meta;
     private readonly List<(double Start, double End)> _ranges;
     private readonly string _dir, _audio;
+    private readonly string? _id;
 
     public string Path { get; }
     public string Title { get; }
@@ -23,6 +25,17 @@ public sealed class TrackFile : IDisposable
     public TrackKey? Key { get; }
     /// <summary>Звук и текст отрезка в том же виде, в каком редактор держит лекцию.</summary>
     public Document Doc { get; }
+    /// <summary>Исходная лекция целиком; null — не найдена.</summary>
+    public Document? Whole { get; private set; }
+    /// <summary>То, что показывается и правится: лекция, а если её нет — сам отрезок.</summary>
+    public Document View => Whole ?? Doc;
+    /// <summary>Границы отрезка в <see cref="View"/>, как они записаны в файле.</summary>
+    public (long A, long B) Saved => Whole is null ? (0, Doc.State.Length) : (Whole.ToFrames(_ranges[0].Start), Math.Min(Whole.State.Length, Whole.ToFrames(_ranges[0].End)));
+    /// <summary>Отрезок собран из нескольких мест лекции: одним куском его в ней нет.</summary>
+    public bool Composite => _ranges.Count != 1;
+    /// <summary>Обработка звука из проекта лекции: применяется, если отрезок удлиняют.</summary>
+    public EffectSettings? Effects { get; private set; }
+    public DateOnly? Released { get; }
     public string? SourceUrl { get; }
     /// <summary>Отрезок сохранён под новым именем, но прежний файл удалить не вышло.</summary>
     public bool OldFileKept { get; private set; }
@@ -36,6 +49,9 @@ public sealed class TrackFile : IDisposable
         _audio = audio;
         Title = (string?)meta["title"] ?? System.IO.Path.GetFileNameWithoutExtension(path);
         Lecture = (string?)meta["lecture"] ?? "";
+        // у файла прежней версии номера нет: он выводится так же, как при отправке в группу, пока название лекции и время прежние
+        _id = (string?)meta["id"] ?? (TrackLibrary.FromTrackJson(meta.ToJsonString(), Title) is { } known ? Telegram.Publisher.IdOf(known) : null);
+        Released = ReleaseDate.FromMeta((string?)meta["released"]) ?? ReleaseDate.InText(Lecture) ?? ReleaseDate.InText(Title) ?? DateOnly.FromDateTime(File.GetLastWriteTime(path));
         SourceUrl = (string?)meta["sourceUrl"] ?? (string?)meta["youtubeUrl"];
         _ranges = (meta["sourceRanges"] as JsonArray)?.Select(r => ((double)r!["startSec"]!, (double)r["endSec"]!)).ToList() ?? new();
         long F(double sec) => (long)Math.Round(sec * loaded.Pcm.SampleRate);
@@ -80,9 +96,51 @@ public sealed class TrackFile : IDisposable
         }
     }
 
-    /// <summary>Время участка [a, b) в оригинальной лекции.</summary>
+    /// <summary>
+    /// Подключает исходную лекцию. Она подходит, только если на записанном в файле месте звучит то же самое, — иначе
+    /// можно было бы удлинить отрезок звуком из другой записи.
+    /// </summary>
+    public async Task<bool> AttachAsync(string mediaPath, EffectSettings? effects, IProgress<OpProgress>? progress, CancellationToken ct)
+    {
+        if (Composite || Whole is not null) return false;
+        var loaded = await AudioCache.LoadAsync(mediaPath, progress, ct).ConfigureAwait(false);
+        long start = (long)Math.Round(_ranges[0].Start * loaded.Pcm.SampleRate);
+        if (!await Task.Run(() => SoundsSame(Doc.Pcm, loaded.Pcm, start), ct).ConfigureAwait(false)) { loaded.Dispose(); return false; }
+        double k = (double)loaded.Pcm.SampleRate / Doc.SampleRate;
+        long F(long frames) => (long)Math.Round(frames * k);
+        long last = loaded.Pcm.Frames;
+        var cues = Doc.State.Cues.Select(c => c with
+        {
+            Start = Math.Min(last - 1, start + F(c.Start)), End = Math.Min(last, start + F(c.End)),
+            Words = c.Words?.Select(w => w with { Offset = F(w.Offset) }).ToList()
+        }).Where(c => c.End > c.Start);
+        Whole = new Document(loaded, EditState.Create(loaded.Pcm.Frames, cues), Doc.Title) { SubtitleKind = Doc.SubtitleKind };
+        Effects = effects is { Any: true } ? effects : null;
+        return true;
+    }
+
+    /// <summary>Совпадает ли громкость отрезка и лекции на этом месте (обработка и сжатие совпадению не мешают).</summary>
+    private static bool SoundsSame(PcmSource clip, PcmSource whole, long start)
+    {
+        const double step = 0.05;
+        int n = (int)Math.Min(1200, clip.Duration / step) - 1;
+        if (n < 10 || start < 0 || start + (long)(n * step * whole.SampleRate) > whole.Frames) return false;
+        var x = new double[n];
+        var y = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            x[i] = clip.PeakAbs((long)(i * step * clip.SampleRate), (long)((i + 1) * step * clip.SampleRate));
+            y[i] = whole.PeakAbs(start + (long)(i * step * whole.SampleRate), start + (long)((i + 1) * step * whole.SampleRate));
+        }
+        double mx = x.Average(), my = y.Average(), xy = 0, xx = 0, yy = 0;
+        for (int i = 0; i < n; i++) { xy += (x[i] - mx) * (y[i] - my); xx += (x[i] - mx) * (x[i] - mx); yy += (y[i] - my) * (y[i] - my); }
+        return xy > 0.8 * Math.Sqrt(xx * yy) && xx > 0;
+    }
+
+    /// <summary>Время участка [a, b) в оригинальной лекции. Границы — в <see cref="View"/>.</summary>
     public List<SourceRange> Ranges(long a, long b)
     {
+        if (Whole is not null) return [new SourceRange(a, b)];
         double from = Doc.ToSec(a), to = Doc.ToSec(b), pos = 0;
         if (a <= 0) from = 0;
         if (b >= Doc.State.Length) to = double.MaxValue;
@@ -105,7 +163,7 @@ public sealed class TrackFile : IDisposable
         string bare = System.Text.RegularExpressions.Regex.Replace(stem, @" \[\d\d-\d\d-\d\d–\d\d-\d\d-\d\d(, \d+ уч\.)?\]$", "");
         if (!bare.EndsWith(old, StringComparison.Ordinal)) return Path;
         var ranges = Ranges(a, b);
-        string name = bare[..^old.Length] + (bare.Length < stem.Length && ranges.Count > 0 ? FileNaming.BaseName(title, ranges, Doc.SampleRate) : FileNaming.Sanitize(title));
+        string name = bare[..^old.Length] + (bare.Length < stem.Length && ranges.Count > 0 ? FileNaming.BaseName(title, ranges, View.SampleRate) : FileNaming.Sanitize(title));
         return System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Path)!, name + TrackPackage.Extension);
     }
 
@@ -113,15 +171,14 @@ public sealed class TrackFile : IDisposable
     /// Сохраняет участок [a, b) под новым названием вместо прежнего файла. Прежний файл исчезает только после того, как
     /// новый записан и прочитан обратно.
     /// </summary>
-    public async Task<string> SaveAsync(long a, long b, string title, CancellationToken ct)
+    public async Task<string> SaveAsync(long a, long b, string title, CancellationToken ct, DateOnly? released = null)
     {
         a = Math.Max(0, a);
-        b = Math.Min(Doc.State.Length, b);
+        b = Math.Min(View.State.Length, b);
         if (b <= a) throw new ExportException("Пустой участок: нечего сохранять.");
         string target = TargetPath(title, a, b), part = target + ".part";
-        bool whole = a == 0 && b == Doc.State.Length;
-        string sound = whole ? _audio : await TrimAsync(a, b, ct).ConfigureAwait(false);
-        string json = BuildMeta(a, b, title);
+        string sound = (a, b) == Saved ? _audio : await SoundAsync(a, b, ct).ConfigureAwait(false);
+        string json = BuildMeta(a, b, title, released ?? Released);
         try
         {
             await Task.Run(() =>
@@ -137,6 +194,33 @@ public sealed class TrackFile : IDisposable
             try { File.Delete(Path); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { OldFileKept = true; }
         }
+        return target;
+    }
+
+    /// <summary>Звук участка: укороченный отрезок вырезается из готового файла без потерь, удлинённый кодируется из лекции.</summary>
+    private async Task<string> SoundAsync(long a, long b, CancellationToken ct)
+    {
+        if (Whole is null) return await TrimAsync(a, b, ct).ConfigureAwait(false);
+        double k = (double)Doc.SampleRate / Whole.SampleRate;
+        long from = (long)Math.Round((a - Saved.A) * k), to = (long)Math.Round((b - Saved.A) * k), slack = Doc.SampleRate / 50;
+        if (from >= -slack && to <= Doc.State.Length + slack) return await TrimAsync(Math.Max(0, from), Math.Min(Doc.State.Length, to), ct).ConfigureAwait(false);
+
+        // формат и качество — как у прежнего файла
+        var info = Doc.Audio.Info;
+        int kbps = (int)(info.BitRate / 1000);
+        static int Up(int v, params int[] options) => options.FirstOrDefault(o => o >= v * 0.95, options[^1]); // измеренное чаще чуть ниже заданного
+        string ext = System.IO.Path.GetExtension(_audio).ToLowerInvariant(), target = System.IO.Path.Combine(_dir, "longer" + ext);
+        var enc = new EncodeSettings
+        {
+            Format = ext switch { ".mp3" => AudioFormat.Mp3, ".flac" => AudioFormat.Flac, ".wav" => AudioFormat.Wav, _ => AudioFormat.M4a },
+            // хуже обычного для лекций качества не делаем
+            AacBitrate = kbps > new EncodeSettings().EffectiveAacBitrate(info.Channels) * 1.05 ? Up(kbps, 64, 80, 96, 128, 160, 192, 256) : 0,
+            Mp3Bitrate = Up(kbps, 96, 128, 160, 192, 256, 320), Mp3Vbr = -1,
+            WavBits = info.BitsPerSample is 24 or 32 ? info.BitsPerSample : 16,
+            Channels = Doc.Pcm.Channels < Whole.Pcm.Channels ? ChannelMode.Mono : ChannelMode.Source
+        };
+        await Exporter.EncodeAsync(Whole.State, Whole.Pcm, a, b, enc, Effects, target, new AudioTags(Title, Lecture, null), null, ct).ConfigureAwait(false);
+        await Exporter.VerifyAsync(target, Whole.ToSec(b - a), ct).ConfigureAwait(false);
         return target;
     }
 
@@ -161,11 +245,11 @@ public sealed class TrackFile : IDisposable
         return target;
     }
 
-    private string BuildMeta(long a, long b, string title)
+    private string BuildMeta(long a, long b, string title, DateOnly? released)
     {
         var ranges = Ranges(a, b);
-        var made = JsonNode.Parse(TextExport.BuildTrackJson(Lecture, title, (string?)_meta["audio"] ?? "", ranges, Doc.SampleRate, b - a,
-            EditEngine.Extract(Doc.State, a, b).Cues, Doc.SubtitleKind, SourceUrl))!.AsObject();
+        var made = JsonNode.Parse(TextExport.BuildTrackJson(Lecture, title, (string?)_meta["audio"] ?? "", ranges, View.SampleRate, b - a,
+            EditEngine.Extract(View.State, a, b).Cues, View.SubtitleKind, SourceUrl, released, _id))!.AsObject();
         // всё, чего эта версия не знает, остаётся в файле как было
         var meta = (JsonObject)_meta.DeepClone();
         foreach (var (name, value) in made) meta[name] = value?.DeepClone();
@@ -174,6 +258,7 @@ public sealed class TrackFile : IDisposable
 
     public void Dispose()
     {
+        Whole?.Dispose();
         Doc.Dispose();
         Remove(_dir);
     }

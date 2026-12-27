@@ -1,6 +1,7 @@
-﻿# Значок файлов .amtrack: терракотовый скруглённый квадрат (цвет кнопок темы «Крем и терракота») с кремовым
-# скрипичным ключом. Квадрат занимает весь значок: на прежнем рисунке он лежал на белом листе и терялся.
-# Если рисунок меняется, меняйте и имя файла (amtrack-3.ico …) — здесь, в TrackFileType.cs, проектах и установщиках:
+﻿# Значок файлов .amtrack: белый лист с загнутым уголком, на нём терракотовый скруглённый квадрат
+# (цвет кнопок темы «Крем и терракота») с кремовым скрипичным ключом. Каждый
+# размер рисуется отдельно по целым точкам: растянутый из соседнего размера значок выглядит бледным и мутным.
+# Если рисунок меняется, меняйте и имя файла (amtrack-4.ico …) — здесь, в TrackFileType.cs, проектах и установщиках:
 # Проводник помнит значок по имени файла.
 # Запуск:  powershell -ExecutionPolicy Bypass -File assets\icon\make-amtrack-icon.ps1
 #          [-Sign clef|note] [-Color cream|gold] [-Out файл.ico] [-Preview файл.png]
@@ -8,7 +9,7 @@
 param(
     [ValidateSet('clef', 'note')][string]$Sign = 'clef',
     [ValidateSet('cream', 'gold')][string]$Color = 'cream',
-    [string]$Out = 'amtrack-2.ico',
+    [string]$Out = 'amtrack-3.ico',
     [string]$Preview)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -16,21 +17,40 @@ Add-Type -AssemblyName System.Drawing
 function Color-Of([string]$hex) { [System.Drawing.ColorTranslator]::FromHtml($hex) }
 function New-Point([single]$x, [single]$y) { New-Object System.Drawing.PointF($x, $y) }
 
-# Ключ на самом мелком значке (16 точек) нарисован по точкам: из контура он там расплывается.
+# Ключ на самых мелких значках (16–24 точки) нарисован по точкам: из контура он там расплывается.
 $Tiny = @(
-    '...##..'
-    '...#.#.'
-    '...#.#.'
-    '...##..'
-    '..##...'
-    '.##.#..'
-    '##.####'
-    '##.#.##'
-    '.##.##.'
-    '..####.'
-    '....#..'
-    '.#..#..'
-    '..##...')
+    '...#.'
+    '..#.#'
+    '..##.'
+    '.##..'
+    '##.#.'
+    '#.###'
+    '#.#.#'
+    '.###.'
+    '..#..'
+    '.##..')
+
+# Белый лист с загнутым уголком: (l, t) — (r, b) линии контура.
+function Draw-Page($g, [single]$l, [single]$t, [single]$r, [single]$b, [single]$fold, [single]$round, [single]$line) {
+    $d = [single](2 * $round)
+    $page = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $page.AddArc($l, $t, $d, $d, 180, 90)
+    $page.AddLine((New-Point ($l + $round) $t), (New-Point ($r - $fold) $t))
+    $page.AddLine((New-Point ($r - $fold) $t), (New-Point $r ($t + $fold)))
+    $page.AddArc(($r - $d), ($b - $d), $d, $d, 0, 90)
+    $page.AddArc($l, ($b - $d), $d, $d, 90, 90)
+    $page.CloseFigure()
+    $fill = New-Object System.Drawing.Drawing2D.LinearGradientBrush((New-Point 0 ($t - 1)), (New-Point 0 ($b + 1)), (Color-Of '#FFFFFF'), (Color-Of '#F1EEE6'))
+    $pen = New-Object System.Drawing.Pen((Color-Of '#77726A'), $line)
+    $pen.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
+    $g.FillPath($fill, $page)
+    $g.DrawPath($pen, $page)
+    $corner = [System.Drawing.PointF[]]@((New-Point ($r - $fold) $t), (New-Point ($r - $fold) ($t + $fold)), (New-Point $r ($t + $fold)))
+    $flap = New-Object System.Drawing.SolidBrush((Color-Of '#CFCABD'))
+    $g.FillPolygon($flap, $corner)
+    $g.DrawPolygon($pen, $corner)
+    $flap.Dispose(); $fill.Dispose(); $pen.Dispose(); $page.Dispose()
+}
 
 # Скруглённый квадрат цвета кнопок.
 function Draw-Tile($g, [single]$x, [single]$y, [single]$s) {
@@ -45,7 +65,7 @@ function Draw-Tile($g, [single]$x, [single]$y, [single]$s) {
     $g.FillPath($fill, $p)
     # тёмная кромка: край виден и на белом фоне, и на тёмном
     $line = [single][math]::Max(1, $s * 0.022)
-    $pen = New-Object System.Drawing.Pen((Color-Of '#8E3C20'), $line)
+    $pen = New-Object System.Drawing.Pen((Color-Of '#A8472A'), $line)
     $pen.Alignment = [System.Drawing.Drawing2D.PenAlignment]::Inset
     $g.DrawPath($pen, $p)
     $pen.Dispose()
@@ -125,13 +145,32 @@ function New-Icon([string]$sign, [string]$color, [int]$size) {
     $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
     $g.Clear([System.Drawing.Color]::Transparent)
 
-    # квадрат почти во весь значок; на мелких — по целым пикселям
-    $gap = if ($size -le 24) { 0 } elseif ($size -le 40) { 1 } else { [math]::Round($size * 0.03) }
-    $x = $gap; $y = $gap; $side = $size - 2 * $gap
+    # лист и квадрат на нём: всё по целым точкам, чтобы края не размывались
+    $small = @{
+        16 = @{ L = 1; R = 15; Fold = 4; X = 3; Y = 5; S = 10 }
+        20 = @{ L = 2; R = 18; Fold = 5; X = 4; Y = 6; S = 12 }
+        24 = @{ L = 2; R = 22; Fold = 6; X = 4; Y = 6; S = 16 }
+        32 = @{ L = 3; R = 29; Fold = 8; X = 6; Y = 9; S = 20 }
+    }[$size]
+    if ($small) {
+        Draw-Page $g ($small.L + 0.5) 0.5 ($small.R - 0.5) ($size - 0.5) $small.Fold 1.5 1
+        $x = $small.X; $y = $small.Y; $side = $small.S
+    }
+    else {
+        $line = [math]::Max(1, [math]::Round($size / 64))
+        $half = $line / 2
+        $l = [math]::Round($size * 0.105)
+        $side = [math]::Round($size * 0.625)
+        if (($size - 2 * $l - $side) % 2) { $side++ }                  # квадрат ровно посередине листа
+        $x = ($size - $side) / 2
+        $y = $size - ($x - $l) - $side                                 # снизу поле такое же, как по бокам
+        $fold = [math]::Round($size * 0.23)
+        Draw-Page $g ($l + $half) $half ($size - $l - $half) ($size - $half) $fold ([math]::Round($size * 0.05)) $line
+    }
     Draw-Tile $g $x $y $side
 
     if ($sign -eq 'note') { Draw-Note $g $color $x $y $side }
-    elseif ($size -lt 20) {
+    elseif ($size -le 24) {
         $brush = New-Object System.Drawing.SolidBrush((Color-Of $(if ($color -eq 'gold') { '#FFE9A8' } else { '#FCFAF4' })))
         $left = $x + [math]::Floor(($side - $Tiny[0].Length) / 2)
         $top = $y + [math]::Floor(($side - $Tiny.Count) / 2)

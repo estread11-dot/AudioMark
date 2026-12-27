@@ -25,7 +25,7 @@ public sealed class CloudHost : IDisposable
         var s = App.Settings;
         if (s.CloudEnabled && Cloud.IsValidCode(s.CloudCode))
         {
-            var server = new CloudServer(() => TrackLibrary.Scan(App.Settings.Folders.ToList()), s.CloudCode);
+            var server = new CloudServer(() => TrackLibrary.Scan(App.Settings.Folders.ToList()), s.CloudCode, passwords: () => TrackPasswords.All);
             var ui = System.Windows.Application.Current.Dispatcher;
             server.Log += line => ui.BeginInvoke(() =>
             {

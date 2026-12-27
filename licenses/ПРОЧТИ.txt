@@ -30,4 +30,8 @@
 9. ZXing.Net (QR-коды для телефона: рисуют редактор и плеер для Windows, читает приложение для Android) —
    лицензия Apache 2.0 (ZXing.Net-LICENSE.txt), https://github.com/micjahn/ZXing.Net
 
+10. TDLib (отправка выпусков в Telegram, файл tdjson.dll) — Boost Software License 1.0 (TDLib.txt),
+    https://github.com/tdlib/td ; внутри неё OpenSSL (Apache 2.0, OpenSSL.txt) и zlib (zlib.txt).
+    AudioMark — неофициальная программа: она пользуется API Telegram, но с самим Telegram не связана.
+
 Установщик и программа не имеют цифровой подписи.

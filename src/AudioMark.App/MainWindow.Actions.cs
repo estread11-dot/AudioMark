@@ -15,6 +15,8 @@ public partial class MainWindow
     }
 
     private const string MediaFilter = "Аудио, видео и проекты|*.m4a;*.aac;*.mp3;*.wav;*.flac;*.mp4;*.mkv;*.ogg;*.opus;*.webm;*.mka;*.m4b;*.amproj;*.amtrack|Проекты AudioMark|*.amproj|Отрезки AudioMark|*.amtrack|Все файлы|*.*";
+    /// <summary>Лекция или её проект (без готовых отрезков).</summary>
+    internal const string LectureFilter = "Лекции и проекты|*.m4a;*.aac;*.mp3;*.wav;*.flac;*.mp4;*.mkv;*.ogg;*.opus;*.webm;*.mka;*.m4b;*.amproj|Все файлы|*.*";
 
     // ================= Фоновые операции =================
 
@@ -117,6 +119,7 @@ public partial class MainWindow
         SetDocument(doc);
         App.Settings.AddRecent(path);
         App.Settings.Save();
+        LectureStore.Remember(doc);
         Notify(doc.SubtitleKind == SubtitleKind.None
             ? $"Импорт завершён за {sw.Elapsed.TotalSeconds:0.0} с. Субтитры не найдены — звук можно редактировать без текста (Субтитры → Импортировать SRT/VTT)."
             : $"Импорт завершён за {sw.Elapsed.TotalSeconds:0.0} с. Субтитры: {doc.State.Cues.Length} реплик из «{Path.GetFileName(doc.SubtitlePath)}»" +
@@ -154,6 +157,7 @@ public partial class MainWindow
             Timeline.SetCursor(cursor);
             App.Settings.AddRecent(path);
             App.Settings.Save();
+            LectureStore.Remember(doc);
             Notify($"Проект открыт: {Path.GetFileName(path)}. Монтаж, субтитры и границы треков восстановлены.");
             return;
         }
@@ -305,6 +309,7 @@ public partial class MainWindow
             _doc.SaveProject(path, Timeline.CursorPos);
             App.Settings.AddRecent(path);
             App.Settings.Save();
+            LectureStore.Remember(_doc);
             Notify("Проект сохранён: " + path);
             return true;
         }
@@ -347,7 +352,7 @@ public partial class MainWindow
         if (dlg.Result is not { } req)
         {
             // исправленный текст и название не пропадают: к отрезку можно вернуться
-            if (dlg.Preview?.Edits() is { Count: > 0 } edits) Apply(EditEngine.UpdateCueTexts(doc.State, edits), $"Правка текста: {edits.Count} репл.");
+            if (dlg.Editor?.Edits() is { Count: > 0 } edits) Apply(EditEngine.UpdateCueTexts(doc.State, edits), $"Правка текста: {edits.Count} репл.");
             if (marks) _marksName = dlg.NameBox.Text.Trim() is { Length: > 0 } typed ? typed : null;
             if (track is { Done: false, MarkerId: int moved } && (na, nb) != (track.Start, track.End)) Apply(EditEngine.SetRegion(doc.State, moved, na, nb), "Границы отрезка");
             if (marks) Notify("Метки остались на месте: их можно сдвинуть мышью. M — открыть отрезок снова, «Снять метки» — начать другой.");

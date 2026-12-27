@@ -62,6 +62,7 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         YoutubeAuthStore.CleanupTemp();
+        TelegramSession.Close();
         base.OnExit(e);
     }
 

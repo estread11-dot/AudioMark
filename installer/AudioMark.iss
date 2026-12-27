@@ -1,7 +1,7 @@
 ﻿; Установщик редактора AudioMark (Inno Setup 6). Сборка: build.ps1
 ; Плеер ставится отдельно (AudioMarkPlayer.iss): каждый качает только то, что ему нужно.
 #ifndef AppVersion
-  #define AppVersion "1.8.2"
+  #define AppVersion "1.8.3"
 #endif
 
 [Setup]
@@ -56,6 +56,7 @@ Source: "..\build\publish\*"; DestDir: "{app}"; Flags: recursesubdirs createalls
 Type: filesandordirs; Name: "{app}\player"
 ; прежний рисунок значка .amtrack
 Type: files; Name: "{app}\amtrack.ico"
+Type: files; Name: "{app}\amtrack-2.ico"
 
 [Icons]
 Name: "{autoprograms}\AudioMark"; Filename: "{app}\AudioMark.exe"; Tasks: startmenuicon
@@ -69,7 +70,7 @@ Root: HKA; Subkey: "Software\Classes\AudioMark.Project\shell\open\command"; Valu
 ; Файлы .amtrack: значок и двойной щелчок, который открывает отрезок в редакторе (выключается в меню «Файл»).
 Root: HKA; Subkey: "Software\Classes\.amtrack"; ValueType: string; ValueData: "AudioMark.Track"; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Classes\AudioMark.Track"; ValueType: string; ValueData: "Отрезок AudioMark"; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Classes\AudioMark.Track\DefaultIcon"; ValueType: string; ValueData: "{app}\amtrack-2.ico"
+Root: HKA; Subkey: "Software\Classes\AudioMark.Track\DefaultIcon"; ValueType: string; ValueData: "{app}\amtrack-3.ico"
 Root: HKA; Subkey: "Software\Classes\AudioMark.Track\shell"; ValueType: string; ValueData: "edit"
 Root: HKA; Subkey: "Software\Classes\AudioMark.Track\shell\edit"; ValueType: string; ValueData: "Изменить в AudioMark"
 Root: HKA; Subkey: "Software\Classes\AudioMark.Track\shell\edit\command"; ValueType: string; ValueData: """{app}\AudioMark.exe"" ""%1"""

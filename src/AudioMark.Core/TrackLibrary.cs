@@ -51,6 +51,12 @@ public sealed class TrackItem
     /// <summary>Текст без таймкодов (когда рядом нет субтитров) — по строке на реплику.</summary>
     public List<string> Lines { get; set; } = new();
     public DateTime Modified { get; set; }
+    /// <summary>Постоянный номер отрезка: не меняется, когда файл переименовывают и правят. У файлов прежних версий его нет.</summary>
+    public string? Id { get; set; }
+    /// <summary>Дата выпуска лекции, записанная в файле; null — файл сделан прежней версией.</summary>
+    public DateOnly? Released { get; set; }
+    /// <summary>День в календаре плеера: дата из файла, иначе дата в названии лекции, иначе день создания файла.</summary>
+    public DateOnly Day => Released ?? ReleaseDate.InText(Lecture) ?? ReleaseDate.InText(Title) ?? DateOnly.FromDateTime(Modified);
     public bool HasTimings => Cues.Count > 0;
     /// <summary>У отрезка есть точное время слов (а не только фраз).</summary>
     public bool HasWordTimings => Cues.Count > 0 && Cues.Count(c => c.Words is { Count: > 0 }) * 2 >= Cues.Count;
@@ -129,6 +135,7 @@ public static partial class TrackLibrary
             if (line == "Текст:") { i++; break; }
             if (Value(line, "Исходная лекция:") is { } l) item.Lecture = l;
             else if (Value(line, "Фрагмент:") is { } f) item.Title = f;
+            else if (Value(line, "Дата выпуска:") is { } day) item.Released = ReleaseDate.InText(day);
             else if (Value(line, "Исходный диапазон:") is { } r) ranges.Add(r);
             else if (Value(line, "Ссылка на YouTube:") is { } u) item.YoutubeUrl = u;
             else if (Value(line, "Длительность:") is { } d && TimeFmt.TryParse(d, out double sec)) item.DurationSec = sec;
@@ -205,6 +212,8 @@ public static partial class TrackLibrary
             {
                 Title = S(root, "title") ?? fallbackTitle,
                 Lecture = S(root, "lecture") ?? "",
+                Released = ReleaseDate.FromMeta(S(root, "released")),
+                Id = S(root, "id"),
                 DurationSec = root.TryGetProperty("durationSec", out var d) ? d.GetDouble() : 0,
                 ZipEntry = audio,
                 YoutubeUrl = S(root, "youtubeUrl")

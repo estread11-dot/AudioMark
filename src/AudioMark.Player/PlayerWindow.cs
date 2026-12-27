@@ -58,6 +58,11 @@ public sealed class PlayerWindow : ThemedWindow
     private readonly Slider _seek = new() { Minimum = 0, Maximum = 1, IsMoveToPointEnabled = true, IsEnabled = false, Focusable = false };
     private readonly Slider _vol = new() { Minimum = 0, Maximum = 1, Width = 110, Focusable = false };
     private readonly Button _play;
+    private readonly Button _calendarBtn = new(), _dayChip = new() { Style = (Style)Application.Current.FindResource("AccentButton") };
+    private readonly CalendarView _calendar = new();
+    private readonly ReleaseHost _releases = new();
+    private readonly DockPanel _listPage;
+    private DateOnly? _day; // выбранный в календаре выпуск; null — показаны все
     private readonly StackPanel _text = new() { Margin = new Thickness(4, 0, 10, 4) };
     private readonly ScrollViewer _textScroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly TextBox _link = new() { IsReadOnly = true };
@@ -88,13 +93,28 @@ public sealed class PlayerWindow : ThemedWindow
         head.Children.Add(hl);
         ld.Children.Add(head.Dock(Dock.Top));
         _search.ToolTip = "Поиск по названию, лекции и тексту (Ctrl+F)";
-        var searchHost = new Grid { Margin = new Thickness(0, 0, 6, 10) };
+        var searchRow = new DockPanel { Margin = new Thickness(0, 0, 6, 10) };
+        _calendarBtn.Content = Icons.Make("calendar", 18);
+        _calendarBtn.Width = 42;
+        _calendarBtn.Padding = new Thickness(0);
+        _calendarBtn.Margin = new Thickness(8, 0, 0, 0);
+        _calendarBtn.ToolTip = "Календарь выпусков: выбрать отрезки по дню";
+        System.Windows.Automation.AutomationProperties.SetName(_calendarBtn, "Календарь выпусков");
+        _calendarBtn.Click += (_, _) => ShowCalendar(true);
+        searchRow.Children.Add(_calendarBtn.Dock(Dock.Right));
+        var searchHost = new Grid();
+        searchRow.Children.Add(searchHost);
         var searchHint = Ui.Text("Поиск по названию и тексту", 13, true).Margin(12, 0, 0, 0);
         searchHint.IsHitTestVisible = false;
         searchHost.Children.Add(_search);
         searchHost.Children.Add(searchHint);
         _search.TextChanged += (_, _) => { searchHint.Visibility = _search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; FillList(); };
-        ld.Children.Add(searchHost.Dock(Dock.Top));
+        ld.Children.Add(searchRow.Dock(Dock.Top));
+        _dayChip.Margin = new Thickness(0, 0, 6, 8);
+        _dayChip.Visibility = Visibility.Collapsed;
+        _dayChip.ToolTip = "Показать отрезки всех выпусков";
+        _dayChip.Click += (_, _) => { _day = null; FillList(); };
+        ld.Children.Add(_dayChip.Dock(Dock.Top));
 
         var bottom = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 6, 0) };
         var foldersBtn = Ui.Button("Папки…", ManageFolders, false, "open");
@@ -117,11 +137,19 @@ public sealed class PlayerWindow : ThemedWindow
         var settingsBtn = new Button { Content = Icons.Make("gear", 17), ToolTip = "Настройки", Width = 40, Padding = new Thickness(0), Margin = new Thickness(6, 0, 0, 0) };
         settingsBtn.Click += (_, _) => new SettingsDialog(this).ShowDialog();
         System.Windows.Automation.AutomationProperties.SetName(settingsBtn, "Настройки"); // у кнопки только значок
+        var releasesBtn = Ui.Button("Выпуски по ключу", () => new ReleasesDialog(this, _releases).ShowDialog(), false, "link");
+        releasesBtn.Margin = new Thickness(0, 8, 6, 0);
+        releasesBtn.ToolTip = "Получать отрезки от владельца записей: вставьте его ключ";
+        _releases.Changed += () => ((TextBlock)((StackPanel)releasesBtn.Content).Children[1]).Text =
+            _releases.Busy && _releases.Status.Length > 0 ? (_releases.Status.Length > 42 ? _releases.Status[..41] + "…" : _releases.Status)
+            : _releases.Sources.Any(s => s.Failed) ? "Выпуски: проверьте ключ" : _releases.Sources.Count > 0 ? "Выпуски по ключу: подключены" : "Выпуски по ключу";
+        _releases.Received += () => _ = RescanAsync();
         var cloudRow = new DockPanel { Margin = cloudBtn.Margin };
         cloudBtn.Margin = new Thickness(0);
         cloudRow.Children.Add(settingsBtn.Dock(Dock.Right));
         cloudRow.Children.Add(cloudBtn);
         ld.Children.Add(cloudRow.Dock(Dock.Bottom));
+        ld.Children.Add(releasesBtn.Dock(Dock.Bottom));
         _unlock = new Button { Margin = new Thickness(0, 0, 6, 8), Visibility = Visibility.Collapsed };
         _unlock.Click += (_, _) => AskPassword(null);
         ld.Children.Add(_unlock.Dock(Dock.Top));
@@ -138,7 +166,14 @@ public sealed class PlayerWindow : ThemedWindow
         _hint.Visibility = Visibility.Collapsed;
         ld.Children.Add(_hint.Dock(Dock.Top));
         ld.Children.Add(_list);
-        left.Child = ld;
+        var pages = new Grid();
+        pages.Children.Add(ld);
+        pages.Children.Add(_calendar);
+        _listPage = ld;
+        _calendar.Visibility = Visibility.Collapsed;
+        _calendar.Closed += () => ShowCalendar(false);
+        _calendar.Picked += day => { _day = day; _search.Text = ""; ShowCalendar(false); FillList(); };
+        left.Child = pages;
         root.Children.Add(left);
         _list.SelectionChanged += (_, _) => { 
             if (_list.SelectedItem is not ListBoxItem { Tag: TrackItem t } || ReferenceEquals(t, _cur)) return;
@@ -351,6 +386,7 @@ public sealed class PlayerWindow : ThemedWindow
             _tts?.Dispose();
             _neural.Dispose();
             _cloud.Dispose();
+            _releases.Stop();
             SileroEngine.Shutdown();
             _mp.Close();
             // расшифрованный звук защищённых отрезков не должен оставаться на диске после закрытия плеера
@@ -364,6 +400,7 @@ public sealed class PlayerWindow : ThemedWindow
         {
             _ = RescanAsync();
             if (!App.Settings.Transient) _cloud.Apply(); // служебный запуск не открывает сеть
+            if (!App.Settings.Transient) _releases.Start();
             _ = _update.StartAsync();
         };
     }
@@ -442,6 +479,8 @@ public sealed class PlayerWindow : ThemedWindow
             _all.Insert(0, item);
         }
         _search.Text = ""; // отрезок должен быть виден в списке
+        if (_day is not null && item.Day != _day) _day = null;
+        ShowCalendar(false);
         if (ReferenceEquals(item, _cur)) { if (!_playing) TogglePlay(); return; }
         FillList();
         if (_list.Items.OfType<ListBoxItem>().FirstOrDefault(i => ReferenceEquals(i.Tag, item)) is { } row)
@@ -451,13 +490,37 @@ public sealed class PlayerWindow : ThemedWindow
         }
     }
 
+    private static readonly ControlTemplate PlainItem = (ControlTemplate)System.Windows.Markup.XamlReader.Parse(
+        "<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='ListBoxItem'><ContentPresenter/></ControlTemplate>");
+
+    private void ShowCalendar(bool on)
+    {
+        _calendar.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        _listPage.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
+        if (on) _calendar.Show(_all, _day);
+    }
+
     private void FillList()
     {
         string q = _search.Text.Trim();
-        var shown = _all.Where(t => TrackLibrary.Matches(t, q)).ToList();
+        if (_day is not null && !_all.Any(t => t.Day == _day)) _day = null; // отрезки этого выпуска удалили
+        var shown = ReleaseCalendar.Sorted(_all.Where(t => (_day is null || t.Day == _day) && TrackLibrary.Matches(t, q)), t => t);
+        _dayChip.Visibility = _day is null ? Visibility.Collapsed : Visibility.Visible;
+        if (_day is { } day)
+        {
+            _dayChip.Content = ReleaseDate.DayTitle(day) + "     ✕ показать все";
+        }
+        bool headers = shown.Select(t => t.Day).Distinct().Skip(1).Any();
+        DateOnly? group = null;
         _list.Items.Clear();
         foreach (var t in shown)
         {
+            if (headers && t.Day != group)
+            {
+                group = t.Day;
+                // заголовок дня: не выбирается ни мышью, ни стрелками
+                _list.Items.Add(new ListBoxItem { Content = Ui.Text(ReleaseDate.DayTitle(t.Day), 12.5, true, true).Margin(4, 8, 0, 2), IsEnabled = false, Focusable = false, IsHitTestVisible = false, Template = PlainItem });
+            }
             var sp = new StackPanel();
             var name = Ui.Text(t.Title, 14, false, true);
             name.MaxHeight = 40;
@@ -478,7 +541,7 @@ public sealed class PlayerWindow : ThemedWindow
             _list.Items.Add(item);
             if (ReferenceEquals(t, _cur)) item.IsSelected = true;
         }
-        _count.Text = q.Length > 0 ? $"{shown.Count} из {_all.Count}" : $"{_all.Count}";
+        _count.Text = q.Length > 0 || _day is not null ? $"{shown.Count} из {_all.Count}" : $"{_all.Count}";
         int locked = _all.Count(t => t.Locked);
         _unlock.Content = $"Ввести пароль (закрыто отрезков: {locked})";
         _unlock.Visibility = locked > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -818,7 +881,7 @@ public sealed class PlayerWindow : ThemedWindow
     private bool Step(int dir)
     {
         int i = _list.SelectedIndex + dir;
-        while (i >= 0 && i < _list.Items.Count && _list.Items[i] is ListBoxItem { Tag: TrackItem { Locked: true } }) i += dir; // закрытые паролем пропускаются
+        while (i >= 0 && i < _list.Items.Count && _list.Items[i] is not ListBoxItem { Tag: TrackItem { Locked: false } }) i += dir; // закрытые паролем и заголовки дней пропускаются
         if (_list.Items.Count == 0 || i < 0 || i >= _list.Items.Count) return false;
         _list.SelectedIndex = i;
         (_list.Items[i] as ListBoxItem)?.BringIntoView();
@@ -988,7 +1051,8 @@ public sealed class PlayerWindow : ThemedWindow
 
     private void OnKey(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) { _search.Focus(); _search.SelectAll(); e.Handled = true; return; }
+        if (e.Key == Key.Escape && _calendar.Visibility == Visibility.Visible) { ShowCalendar(false); e.Handled = true; return; }
+        if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) { ShowCalendar(false); _search.Focus(); _search.SelectAll(); e.Handled = true; return; }
         if (Keyboard.FocusedElement is TextBox tb && !tb.IsReadOnly)
         {
             if (e.Key == Key.Escape) { _search.Text = ""; _list.Focus(); e.Handled = true; }
@@ -1011,10 +1075,44 @@ public sealed class PlayerWindow : ThemedWindow
             _mp.Volume = 0; // служебная проверка идёт без звука
             _mp.IsMuted = true;
             _ttsMuted = true;
+            string byKey = "";
+            if (Environment.GetEnvironmentVariable("AUDIOMARK_KEY") is { Length: > 0 } key && PlayerSettings.TestProfile is not null)
+            {
+                // получение по ключу: испорченный ключ, верный ключ, повторная проверка
+                var dlg = new ReleasesDialog(this, _releases) { Left = 0, Top = 0 };
+                dlg.Show();
+                async Task<string> Try(string text)
+                {
+                    dlg.KeyBox.Text = text;
+                    dlg.Connect.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    for (int i = 0; i < 300 && (!dlg.Connect.IsEnabled || _releases.Busy || _scanning); i++) await Task.Delay(50);
+                    return dlg.Result.Text;
+                }
+                byKey = $"испорченный ключ: {await Try(key[..^4])} | верный: {await Try(key)}";
+                await _releases.CheckAsync();
+                byKey += $" | повторно: {_releases.Sources[0].Status} | закрытых: {_all.Count(t => t.Locked)}\n";
+                await Task.Delay(300);
+                var body = (FrameworkElement)dlg.Content;
+                var shot = new RenderTargetBitmap((int)body.ActualWidth + 44, (int)body.ActualHeight + 34, 96, 96, PixelFormats.Pbgra32);
+                var board = new DrawingVisual();
+                using (var dc = board.RenderOpen())
+                {
+                    dc.DrawRectangle(dlg.Background, null, new Rect(0, 0, shot.Width, shot.Height));
+                    dc.DrawRectangle(new VisualBrush(body) { Stretch = Stretch.None }, null, new Rect(22, 16, body.ActualWidth, body.ActualHeight));
+                }
+                shot.Render(board);
+                var png = new PngBitmapEncoder();
+                png.Frames.Add(BitmapFrame.Create(shot));
+                using (var fs = File.Create(Path.ChangeExtension(path, ".key.png"))) png.Save(fs);
+                dlg.Close();
+            }
             for (int i = 0; i < 100 && (_scanning || _all.Count == 0); i++) await Task.Delay(100);
             if (_list.SelectedItem is null) _list.SelectedItem = _list.Items.OfType<ListBoxItem>().LastOrDefault(i => i.Tag is TrackItem { Locked: false });
             await Task.Delay(3500);
+            void Shot(string file)
+            {
             var root = (FrameworkElement)Content;
+            root.UpdateLayout();
             var dv = new DrawingVisual();
             using (var dc = dv.RenderOpen())
             {
@@ -1025,8 +1123,25 @@ public sealed class PlayerWindow : ThemedWindow
             rtb.Render(dv);
             var enc = new PngBitmapEncoder();
             enc.Frames.Add(BitmapFrame.Create(rtb));
-            using (var fs = File.Create(path)) enc.Save(fs);
-            File.WriteAllText(path + ".txt", $"голос: {(NeuralMode ? "естественный " + NeuralVoice!.Title : TtsMode ? "движок Windows " + App.Settings.TtsVoice : "автор (запись)")}; голосов движка найдено: {InstalledVoices().Count}; отрезков: {_all.Count}; выбран: {_cur?.Title}; играет: {_playing}; позиция: {_mp.Position.TotalSeconds:0.0} с; длительность: {_duration:0.0} с; подсвечено слово №{(_shownWords - 1) + 1} «{((_shownWords - 1) >= 0 ? _words[(_shownWords - 1)].Run.Text.Trim() : "")}» из {_words.Count}; точное время слов: {_cur?.HasWordTimings}; ссылка: {_link.Text}");
+            using (var fs = File.Create(file)) enc.Save(fs);
+            }
+            Shot(path);
+            // календарь: открыть, выбрать последний выпуск, перейти к следующему отрезку, вернуть все
+            ShowCalendar(true);
+            await Task.Delay(300);
+            Shot(Path.ChangeExtension(path, ".calendar.png"));
+            var days = ReleaseCalendar.Days(_all);
+            var last = days.Keys.Max();
+            _calendar.Pick(last);
+            await Task.Delay(300);
+            Shot(Path.ChangeExtension(path, ".day.png"));
+            int inDay = _list.Items.OfType<ListBoxItem>().Count(i => i.Tag is TrackItem t && t.Day == last), rows = _list.Items.Count;
+            string count = _count.Text;
+            _day = null;
+            FillList();
+            int titles = _list.Items.OfType<ListBoxItem>().Count(i => i.Tag is null);
+            string calendar = $"выпусков {days.Count}; {last}: отрезков {days[last]}, в списке {inDay} из строк {rows}, счётчик «{count}»; без отбора строк {_list.Items.Count}, заголовков {titles}";
+            File.WriteAllText(path + ".txt", $"{byKey}{calendar}\nголос: {(NeuralMode ? "естественный " + NeuralVoice!.Title : TtsMode ? "движок Windows " + App.Settings.TtsVoice : "автор (запись)")}; голосов движка найдено: {InstalledVoices().Count}; отрезков: {_all.Count}; выбран: {_cur?.Title}; играет: {_playing}; позиция: {_mp.Position.TotalSeconds:0.0} с; длительность: {_duration:0.0} с; подсвечено слово №{(_shownWords - 1) + 1} «{((_shownWords - 1) >= 0 ? _words[(_shownWords - 1)].Run.Text.Trim() : "")}» из {_words.Count}; точное время слов: {_cur?.HasWordTimings}; ссылка: {_link.Text}");
         }
         catch (Exception ex) { File.WriteAllText(path + ".txt", "FAIL: " + ex); }
         Close();

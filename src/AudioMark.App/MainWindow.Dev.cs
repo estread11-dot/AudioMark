@@ -117,20 +117,39 @@ public partial class MainWindow
         Check(before && !On("markIn") && On("markOut") && Timeline.MarkIn == 1193L * R, "после метки начала её флажок гаснет, доступен флажок конца");
         Timeline.ZoomToRange(1150L * R, 1420L * R);
         Timeline.SetCursor(1368L * R);
-        long movedTo = 0;
+        long movedTo = 0, wanted = 0;
         await WithWindow(() => Click("markOut"), async w =>
         {
-            var e = w.Preview!.EndEdge;
-            double c = e.ActualWidth / 2;
-            e.PointerDown(c + 3);
-            e.PointerMove(c - 37);
-            e.PointerUp();
-            movedTo = w.Preview.B;
+            var t = w.Editor!.Track;
+            t.ForcedModifiers = System.Windows.Input.ModifierKeys.None;
+            double x0 = t.XOf(t.MarkOut);
+            wanted = t.MarkOut - (long)(40 * t.Fpp);
+            t.PointerDown(new Point(x0 + 3, 100), 1);
+            t.PointerMove(new Point(x0 - 37, 100));
+            t.PointerUp(new Point(x0 - 37, 100));
+            movedTo = w.Editor.B;
             await Task.Delay(150);
             Snap(w, Path.Combine(dir, "22-segment-window.png"));
+            // прослушать, пауза, курсор остаётся на месте паузы; передвинули — играет оттуда
+            w.Editor.PlayFrom(w.Editor.A);
+            await Task.Delay(1300);
+            w.Editor.TogglePause();
+            long paused = t.CursorPos;
+            bool stopped = !_player.IsActive;
+            t.PointerDown(new Point(500, 100), 1);
+            t.PointerUp(new Point(500, 100));
+            long there = t.CursorPos;
+            w.Editor.TogglePause();
+            await Task.Delay(700);
+            long now = _player.Position;
+            Check(stopped && doc.ToSec(paused - w.Editor.A) is > 0.6 and < 1.6 && Math.Abs(t.XOf(there) - 500) < 1.1 && now > there && doc.ToSec(now - there) < 1.2 && w.Editor.B == movedTo,
+                $"пауза оставила курсор на {S(paused)}; курсор передвинут на {S(there)}, запись играет оттуда ({S(now)}); метки на месте");
+            _player.Stop();
+            double view = t.ScrollFrames;
+            t.ScrollBy(300);
+            Check(t.ScrollFrames > view && t.ViewFrames > w.Editor.B - w.Editor.A, "дорожку можно прокрутить: видна и запись вокруг отрезка");
         });
-        double expected = 1368 - 40 * 6 / 300.0;
-        Check(opened == 1 && Math.Abs(doc.ToSec(movedTo) - expected) < 0.25 && Timeline.MarkIn == 1193L * R && Timeline.MarkOut == movedTo, $"метка конца открыла окно; граница передвинута в нём с {S(1368L * R)} на {S(movedTo)}; после «Назад» метки остались");
+        Check(opened == 1 && Math.Abs(movedTo - wanted) <= 2 && Timeline.MarkIn == 1193L * R && Timeline.MarkOut == movedTo, $"метка конца открыла окно; она передвинута в нём с {S(1368L * R)} на {S(movedTo)}; после «Назад» метки остались");
         Check(!On("markIn") && !On("markOut") && On("marksOff") && On("saveFragment"), "пока отрезок обозначен, оба флажка неактивны");
         double wave = 130;
         void Drag(double from, double to)
@@ -191,27 +210,157 @@ public partial class MainWindow
         _cmds["stop"].Run();
         _cmds["marksOff"].Run();
 
-        // готовый файл
-        using (var file = await TrackFile.OpenAsync(again[0], null, default))
+        // готовый файл: лекция известна редактору, поэтому отрезок можно и удлинить
+        async Task<TrackWindow> Open(TrackFile file)
         {
             var w = new TrackWindow(this, file);
             w.Show();
-            await Task.Delay(400);
+            await Task.Delay(300);
+            await w.Ready;
+            await Task.Delay(300);
+            w.Editor.Track.ForcedModifiers = System.Windows.Input.ModifierKeys.None;
+            return w;
+        }
+        void DragMark(TimelineView t, long mark, double dx)
+        {
+            double x1 = t.XOf(mark);
+            t.PointerDown(new Point(x1, 100), 1);
+            t.PointerMove(new Point(x1 + dx, 100));
+            t.PointerUp(new Point(x1 + dx, 100));
+        }
+        using (var file = await TrackFile.OpenAsync(again[0], null, default))
+        {
+            double was = file.Doc.ToSec(file.Doc.State.Length);
+            var w = await Open(file);
             w.NameBox.Text = "Название изменено";
-            var e = w.Preview.StartEdge;
-            e.PointerDown(e.ActualWidth / 2);
-            e.PointerMove(e.ActualWidth / 2 + 60);
-            e.PointerUp();
+            bool found = file.Whole is not null && Math.Abs(w.Editor.A - a) <= R / 500;
+            DragMark(w.Editor.Track, w.Editor.B, 60);
             await Task.Delay(200);
             Snap(w, Path.Combine(dir, "28-track-window.png"));
-            double want = file.Doc.ToSec(w.Preview.B - w.Preview.A);
+            double want = file.View.ToSec(w.Editor.B - w.Editor.A);
             bool saved = await w.Save();
             var files = Directory.GetFiles(audio, "*.amtrack");
             var item = TrackLibrary.TryReadPackage(files[0])!;
-            Check(saved && !w.IsVisible && files.Length == 1 && item.Title == "Название изменено" && Math.Abs(item.DurationSec - want) < 0.001 && want < file.Doc.ToSec(file.Doc.State.Length) - 0.5, $"готовый файл подрезан и переименован: {Path.GetFileName(files[0])}, {item.DurationSec:0.0} с");
+            Check(found && saved && !w.IsVisible && files.Length == 1 && item.Title == "Название изменено" && Math.Abs(item.DurationSec - want) < 0.001 && want > was + 3, $"лекция найдена, готовый файл удлинён с {was:0.0} до {item.DurationSec:0.0} с и переименован: {Path.GetFileName(files[0])}");
         }
+        // лекции на компьютере нет: видно только сам отрезок, метки идут лишь внутрь
+        string store = Path.Combine(AppSettings.Dir, "lectures.json");
+        File.Move(store, store + ".off", true);
+        var (recent, lastDir) = (App.Settings.Recent, App.Settings.LastOpenDir);
+        (App.Settings.Recent, App.Settings.LastOpenDir) = (new(), null);
+        using (var file = await TrackFile.OpenAsync(Directory.GetFiles(audio, "*.amtrack")[0], null, default))
+        {
+            var w = await Open(file);
+            long len = file.Doc.State.Length;
+            DragMark(w.Editor.Track, w.Editor.B, 80);
+            bool same = w.Editor.B == len;
+            DragMark(w.Editor.Track, w.Editor.B, -80);
+            DragMark(w.Editor.Track, w.Editor.A, 50);
+            await Task.Delay(200);
+            Snap(w, Path.Combine(dir, "29-track-alone.png"));
+            double want = file.Doc.ToSec(w.Editor.B - w.Editor.A);
+            bool alone = file.Whole is null, saved = await w.Save();
+            var item = TrackLibrary.TryReadPackage(Directory.GetFiles(audio, "*.amtrack").Single())!;
+            Check(alone && same && saved && w.Editor.B < len && Math.Abs(item.DurationSec - want) < 0.001, $"без лекции метка наружу не идёт, внутрь идёт: {file.Doc.ToSec(len):0.0} → {item.DurationSec:0.0} с");
+        }
+        (App.Settings.Recent, App.Settings.LastOpenDir) = (recent, lastDir);
+        File.Move(store + ".off", store, true);
         Timeline.ZoomAll();
     }
+
+#if CHECKS
+    /// <summary>Вход, группа, бот, отправка и ключ на учебном Telegram; затем плеер получает отрезки по этому ключу.</summary>
+    private async Task CheckTelegram(string dir, Action<string> log)
+    {
+        void Check(bool ok, string what) => log($"{(ok ? "OK" : "FAIL")}: Telegram: {what}");
+        // настоящая библиотека рядом с программой загружается и отвечает (в сеть без ключей она не ходит)
+        var real = new TdLibrary();
+        real.Send(real.Open(), "{\"@type\":\"getOption\",\"name\":\"version\",\"@extra\":1}");
+        string version = "";
+        for (int i = 0; i < 20 && version.Length == 0; i++) if (await Task.Run(() => real.Receive(1)) is { } said && said.Contains("optionValueString") && said.Contains("1.8.")) version = System.Text.RegularExpressions.Regex.Match(said, @"1\.8\.\d+").Value;
+        Check(version == "1.8.73", $"библиотека Telegram отвечает, версия {version}");
+        using var tg = new AudioMark.Tests.FakeTelegram(47935);
+        TelegramSession.Transport = () => tg;
+        AudioMark.Core.Telegram.BotApi.Server = tg.Address;
+        var w = new TelegramWindow(this);
+        w.Show();
+        T? Find<T>(Func<T, bool> which) where T : DependencyObject => TelegramWindow.ForChecks.Find(w, which);
+        string Said() => string.Join(" ", All<System.Windows.Controls.TextBlock>(w).Select(t => t.Text));
+        static IEnumerable<T> All<T>(DependencyObject root) where T : DependencyObject =>
+            LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>().SelectMany(c => (c is T t ? new[] { t } : []).Concat(All<T>(c)));
+        async Task<bool> Until(string text) { for (int i = 0; i < 200; i++) { if (Said().Contains(text)) { await Task.Delay(60); return true; } await Task.Delay(50); } log($"FAIL: Telegram: не дождались «{text}», на экране: {Said()} | шаг {TelegramSession.Account?.State} | запросы: {string.Join(",", tg.Requests)}"); return false; }
+        void Fill(string name, string text)
+        {
+            if (Find<System.Windows.Controls.TextBox>(b => System.Windows.Automation.AutomationProperties.GetName(b) == name) is { } box) box.Text = text;
+            else Find<System.Windows.Controls.PasswordBox>(b => System.Windows.Automation.AutomationProperties.GetName(b) == name)!.Password = text;
+        }
+        void Press(string text) => Find<System.Windows.Controls.Button>(b => (b.Content as string)?.StartsWith(text) == true)!.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        int page = 0;
+        void Shot() => Snap(w, Path.Combine(dir, $"30-telegram-{++page}.png"));
+
+        bool keys = await Until("Ключи Telegram");
+        Fill("API ID", "12345");
+        Fill("API Hash", "коротко");
+        Press("Дальше");
+        bool refused = await Until("32 знака");
+        Shot();
+        Fill("API Hash", "0123456789abcdef0123456789abcdef");
+        Press("Дальше");
+        bool phone = await Until("Вход в ваш Telegram");
+        Fill("Телефон", "+79001234567");
+        Press("Получить код");
+        bool code = await Until("Код из Telegram");
+        Fill("Код", "00000");
+        Press("Войти");
+        bool wrong = await Until("Код неверный");
+        Fill("Код", "12345");
+        Press("Войти");
+        bool pass = await Until("Облачный пароль");
+        Fill("Пароль", "1234");
+        Press("Войти");
+        bool group = await Until("Закрытая группа");
+        Shot();
+        Check(keys && refused && phone && code && wrong && pass && group, "вход по шагам, ошибки объясняются, дальше — создание группы");
+        Press("Создать группу");
+        bool bot = await Until("Бот для слушателей");
+        Shot();
+        Fill("Токен бота", AudioMark.Tests.FakeTelegram.BotToken);
+        Press("Подключить");
+        bool main = await Until("не отправлен");
+        Shot();
+        Check(bot && main && TelegramStore.Current.Publisher.Ready, "группа и бот подключены, видны неотправленные отрезки");
+        tg.Delay = 150;
+        var sending = w.Send();
+        await Task.Delay(300);
+        Shot();
+        await sending;
+        bool sent = await Until("✓ отправлен");
+        await Task.Delay(200);
+        Shot();
+        string stored = File.ReadAllText(Path.Combine(AppSettings.Dir, "telegram.dat"));
+        Check(sent && tg.Files(tg.LastChat).Count == 2 && !stored.Contains("12345") && !stored.Contains("0123456789abcdef"), $"отрезок в группе, файлов там {tg.Files(tg.LastChat).Count}; ключи на диске зашифрованы");
+        var state = TelegramStore.Current.Publisher;
+        string text = state.Key().Text();
+        await SnapDialog(new ListenerKeyDialog(w, new AudioMark.Core.Telegram.Publisher(TelegramSession.Td, state, TelegramSession.WorkDir, () => { })), Path.Combine(dir, "31-listener-key.png"));
+        w.Close();
+
+        string profile = Path.Combine(dir, "слушатель");
+        Directory.CreateDirectory(profile);
+        File.WriteAllText(Path.Combine(profile, "player.json"), """{"Theme":"Claude","Folders":[],"AutoUpdate":false}""");
+        var info = new System.Diagnostics.ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "player", "AudioMarkPlayer.exe")) { UseShellExecute = false };
+        info.ArgumentList.Add("--shot");
+        info.ArgumentList.Add(Path.Combine(dir, "32-player.png"));
+        info.Environment["AUDIOMARK_PROFILE"] = profile;
+        info.Environment["AUDIOMARK_BOTAPI"] = tg.Address;
+        info.Environment["AUDIOMARK_KEY"] = text;
+        using var player = System.Diagnostics.Process.Start(info)!;
+        await player.WaitForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(60)).Token);
+        string report = File.Exists(Path.Combine(dir, "32-player.png.txt")) ? File.ReadAllText(Path.Combine(dir, "32-player.png.txt")) : "нет отчёта";
+        var received = Directory.GetFiles(profile, "*.amtrack", SearchOption.AllDirectories);
+        Check(report.Contains("не целиком") && report.Contains("✓ Ключ подошёл") && report.Contains("Нового нет") && report.Contains("закрытых: 0") && received.Length == 1 && System.Text.Encoding.ASCII.GetString(File.ReadAllBytes(received[0]), 0, 8) == "AMTRACK2"
+              && !File.ReadAllText(Path.Combine(profile, "releases.json")).Contains("AM1-"), $"плеер получил отрезок по ключу и играет его; {report.Split('\n')[0]}");
+    }
+#endif
 
     public async Task RunDevScenario(string dir)
     {
@@ -287,7 +436,10 @@ public partial class MainWindow
             await SnapDialog(new CueDialog(this, doc, reviewCue, (_, _) => { }), Path.Combine(dir, "05-cue-dialog.png"));
             _cmds["undo"].Run();
 
-            await CheckMarks(dir, Log);
+            if (Environment.GetEnvironmentVariable("AUDIOMARK_ONLY") != "telegram") await CheckMarks(dir, Log);
+#if CHECKS
+            await CheckTelegram(dir, Log);
+#endif
             Apply(EditEngine.AddRegion(doc.State, 1193L * R, 1368L * R, "Скоро вы научитесь"), "Отрезок");
             Apply(EditEngine.AddRegion(doc.State, 2831L * R, 2905L * R, "Вопросы слушателей"), "Отрезок");
             Timeline.SetSelection(1193L * R, 1368L * R);

@@ -6,11 +6,12 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>AudioMark</AssemblyName>
     <RootNamespace>AudioMark.App</RootNamespace>
     <ApplicationIcon>..\..\assets\icon\AudioMark.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.8.2</Version>
+    <Version>1.8.3</Version>
     <Product>AudioMark</Product>
     <Description>Аудиоредактор для ручного монтажа лекций по звуковой волне и субтитрам</Description>
     <Copyright>AudioMark</Copyright>
@@ -27,10 +28,15 @@
     <!-- QR-код с паролем для телефона -->
     <PackageReference Include="ZXing.Net" Version="0.16.11" />
     <ProjectReference Include="..\AudioMark.Core\AudioMark.Core.csproj" />
+    <!-- Библиотека Telegram. Как её получить, написано в native\README.md. -->
+    <Content Include="..\..\native\win-x64\tdjson.dll" Link="tdjson.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\native\win-x64\tdjson.dll')" />
     <Resource Include="..\..\assets\icon\AudioMark.ico" Link="AudioMark.ico" />
     <!-- значок файлов .amtrack в Проводнике: лежит рядом с программой -->
-    <None Include="..\..\assets\icon\amtrack-2.ico" Link="amtrack-2.ico" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\assets\icon\amtrack-3.ico" Link="amtrack-3.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <!-- -p:Checks=true: самопроверка с учебным Telegram внутри; в обычную сборку он не попадает. -->
+  <PropertyGroup Condition="'$(Checks)' == 'true'"><DefineConstants>$(DefineConstants);CHECKS</DefineConstants></PropertyGroup>
+  <ItemGroup Condition="'$(Checks)' == 'true'"><Compile Include="..\..\tests\Shared\*.cs" LinkBase="Checks" /></ItemGroup>
   <!-- Модуль распознавания речи собирается в подпапку transcriber рядом с программой. -->
   <Target Name="BuildTranscriber" AfterTargets="Build">
     <MSBuild Projects="..\AudioMark.Transcriber\AudioMark.Transcriber.csproj" Targets="Build" Properties="Configuration=$(Configuration);OutDir=$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(OutDir)'))transcriber\" />

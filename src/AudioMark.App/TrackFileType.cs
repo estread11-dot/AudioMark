@@ -16,7 +16,7 @@ public static class TrackFileType
 {
     public const string ProgId = "AudioMark.Track";
     /// <summary>При смене рисунка меняется и имя файла: иначе Проводник показывал бы прежний значок из своего кеша.</summary>
-    public const string IconFile = "amtrack-2.ico";
+    public const string IconFile = "amtrack-3.ico";
     private const string Shell = ProgId + @"\shell";
 
     /// <summary>Записи плеера. True — что-то изменилось.</summary>

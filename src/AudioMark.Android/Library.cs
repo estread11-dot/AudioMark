@@ -166,7 +166,7 @@ public static class Library
             }
             catch (Exception) { skipped++; }
         }
-        return result.OrderByDescending(t => t.Item.Modified).ToList();
+        return ReleaseCalendar.Sorted(result, t => t.Item); // порядок списка — он же порядок «Играть подряд»
     }
 
     private static string ReadText(ContentResolver cr, AUri uri)

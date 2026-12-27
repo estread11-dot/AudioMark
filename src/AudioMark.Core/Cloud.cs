@@ -12,7 +12,8 @@ namespace AudioMark.Core;
 public sealed record CloudFile(string Group, string Name, long Size, long Stamp);
 
 /// <summary>Итог синхронизации.</summary>
-public sealed record CloudSyncResult(int Downloaded, int Removed, int Total, string Server, string Address);
+/// <param name="Passwords">Пароли к закрытым отрезкам, которые знает компьютер: на телефоне их не придётся вводить.</param>
+public sealed record CloudSyncResult(int Downloaded, int Removed, int Total, string Server, string Address, IReadOnlyList<string> Passwords);
 
 /// <summary>Неверный код подключения.</summary>
 public sealed class CloudCodeException() : Exception("Код не подходит. Проверьте код в окне «Облако» плеера на компьютере.");
@@ -158,11 +159,11 @@ internal sealed class CloudChannel(Stream stream, byte[] sendKey, byte[] receive
 
 internal sealed record CloudRequest(string Cmd, string? Group = null, string? Name = null);
 internal sealed record CloudHello(string Server);
-internal sealed record CloudList(List<CloudFile> Files);
+internal sealed record CloudList(List<CloudFile> Files, List<string>? Passwords = null);
 internal sealed record CloudHeader(long Size);
 
 /// <summary>Сервер на компьютере: раздаёт файлы библиотеки тем, кто знает код.</summary>
-public sealed class CloudServer(Func<IEnumerable<TrackItem>> library, string code, int port = Cloud.Port, bool discoverable = true, IPAddress? bind = null) : IDisposable
+public sealed class CloudServer(Func<IEnumerable<TrackItem>> library, string code, int port = Cloud.Port, bool discoverable = true, IPAddress? bind = null, Func<IReadOnlyList<string>>? passwords = null) : IDisposable
 {
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _slots = new(8);
@@ -252,7 +253,7 @@ public sealed class CloudServer(Func<IEnumerable<TrackItem>> library, string cod
                 if (request.Cmd == "list")
                 {
                     catalog = Cloud.Catalog(library());
-                    await channel.SendJsonAsync(new CloudList([.. catalog.Keys]), Next()).ConfigureAwait(false);
+                    await channel.SendJsonAsync(new CloudList([.. catalog.Keys], passwords?.Invoke().ToList()), Next()).ConfigureAwait(false);
                 }
                 else if (request.Cmd == "get")
                 {
@@ -399,7 +400,10 @@ public static class CloudClient
         }
 
         await channel.SendJsonAsync(new CloudRequest("list"), Next()).ConfigureAwait(false);
-        var files = (await channel.ReceiveJsonAsync<CloudList>(Next()).ConfigureAwait(false)).Files.Where(Cloud.IsSafe).ToList();
+        var listing = await channel.ReceiveJsonAsync<CloudList>(Next()).ConfigureAwait(false);
+        var files = listing.Files.Where(Cloud.IsSafe).ToList();
+        // пароли приходят тем же зашифрованным соединением, что и файлы; прежние версии их не присылают
+        var passwords = (listing.Passwords ?? []).Where(p => TrackPassword.Problem(p) is null).Take(100).ToList();
 
         Directory.CreateDirectory(folder);
         string indexPath = Path.Combine(folder, Index);
@@ -448,7 +452,7 @@ public static class CloudClient
             foreach (var gone in have.Keys.Where(k => !keys.Contains(k)).ToList()) have.Remove(gone);
             WriteIndex(indexPath, have);
         }
-        return new CloudSyncResult(done, removed, files.Count, hello.Server, ep.Port == Cloud.Port ? ep.Address.ToString() : ep.ToString());
+        return new CloudSyncResult(done, removed, files.Count, hello.Server, ep.Port == Cloud.Port ? ep.Address.ToString() : ep.ToString(), passwords);
     }
 
     private sealed record Entry(long Size, long Stamp);

@@ -17,6 +17,8 @@ public sealed class ProjectData
     public string? SubtitlePath { get; set; }
     /// <summary>Ссылка на ролик, из которого взята запись (для ссылок с отметкой времени).</summary>
     public string? SourceUrl { get; set; }
+    /// <summary>Дата выпуска, если её задали вручную.</summary>
+    public DateOnly? Released { get; set; }
     public List<Segment> Segments { get; set; } = new();
     public List<Cue> Cues { get; set; } = new();
     public List<Marker> Markers { get; set; } = new();
@@ -62,6 +64,11 @@ public sealed class Document : IDisposable
     public string? SubtitlePath { get; set; }
     /// <summary>Ссылка на ролик YouTube, из которого взята запись; null — запись локальная.</summary>
     public string? SourceUrl { get; set; }
+    /// <summary>Дата выпуска, заданная вручную; null — берётся сама.</summary>
+    public DateOnly? ReleasedByHand { get; set; }
+    /// <summary>Дата выпуска: заданная вручную, из названия, с YouTube или дата файла.</summary>
+    public DateOnly? Released => ReleasedByHand ?? ReleaseDate.InText(Title) ?? ReleaseDate.InText(Path.GetFileNameWithoutExtension(Audio.Info.Path)) ?? YtDlp.SavedDateFor(Audio.Info.Path) ?? FileDay;
+    private DateOnly? FileDay => File.Exists(Audio.Info.Path) ? DateOnly.FromDateTime(File.GetLastWriteTime(Audio.Info.Path)) : null;
     public EffectSettings Effects { get; set; } = new();
     public bool Dirty { get; private set; }
 
@@ -202,6 +209,7 @@ public sealed class Document : IDisposable
             SubtitleKind = SubtitleKind,
             SubtitlePath = SubtitlePath,
             SourceUrl = SourceUrl,
+            Released = ReleasedByHand,
             Segments = State.Segments.ToList(),
             Cues = State.Cues.ToList(),
             Markers = State.Markers.ToList(),
@@ -248,6 +256,7 @@ public sealed class Document : IDisposable
             SubtitleKind = data.SubtitleKind,
             SubtitlePath = data.SubtitlePath,
             SourceUrl = data.SourceUrl ?? YtDlp.SavedUrlFor(source),
+            ReleasedByHand = data.Released,
             Effects = data.Effects ?? new EffectSettings()
         };
         doc.History.Journal.AddRange(data.Journal);

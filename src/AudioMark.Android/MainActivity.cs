@@ -34,7 +34,8 @@ public sealed class MainActivity : Activity
     private List<MobileTrack> _all = new();
     private List<MobileTrack> _shown = new();
     private string _query = "";
-    private bool _playerScreen;
+    private DateOnly? _day; // выбранный в календаре выпуск; null — показаны все
+    private bool _playerScreen, _calendarScreen;
     private bool _scanning, _scanAgain;
     private bool _restored; // последний отрезок восстанавливается один раз за запуск
     /// <summary>Приложение сейчас на экране.</summary>
@@ -135,7 +136,7 @@ public sealed class MainActivity : Activity
     private async Task SyncCloud(bool quiet)
     {
         var result = await PhoneCloud.SyncAsync(this);
-        if (result is { } r && r.Downloaded + r.Removed > 0)
+        if (result is { } r && (r.Downloaded + r.Removed > 0 || PhoneCloud.NewPasswords))
         {
             Toast.MakeText(this, PhoneCloud.Status, ToastLength.Long)!.Show();
             Rescan();
@@ -245,7 +246,7 @@ public sealed class MainActivity : Activity
 #pragma warning disable CA1422 // системная кнопка «Назад»: старый способ работает на всех поддерживаемых версиях
     public override void OnBackPressed()
     {
-        if (_playerScreen) { _playerScreen = false; Render(); return; }
+        if (GoBack()) return;
         base.OnBackPressed();
     }
 #pragma warning restore CA1422
@@ -254,15 +255,27 @@ public sealed class MainActivity : Activity
     // Пока открыт список, обработчика нет, и система сворачивает приложение сама.
     private BackHandler? _back;
 
+    /// <summary>Из плеера и календаря «Назад» ведёт к списку, из выпуска — ко всем отрезкам. False — возвращаться некуда.</summary>
+    private bool GoBack()
+    {
+        if (_playerScreen) _playerScreen = false;
+        else if (_calendarScreen) _calendarScreen = false;
+        else if (_day is not null) _day = null;
+        else return false;
+        Render();
+        return true;
+    }
+
     private void UpdateBack()
     {
         if (!OperatingSystem.IsAndroidVersionAtLeast(33)) return;
-        if (_playerScreen && _back is null)
+        bool inside = _playerScreen || _calendarScreen || _day is not null;
+        if (inside && _back is null)
         {
-            _back = new BackHandler(() => { _playerScreen = false; Render(); });
+            _back = new BackHandler(() => GoBack());
             OnBackInvokedDispatcher.RegisterOnBackInvokedCallback(0, _back);
         }
-        else if (!_playerScreen && _back is not null)
+        else if (!inside && _back is not null)
         {
             OnBackInvokedDispatcher.UnregisterOnBackInvokedCallback(_back);
             _back = null;
@@ -616,7 +629,7 @@ public sealed class MainActivity : Activity
             root.SetGravity(GravityFlags.CenterHorizontal);
             root.AddView(page, new LinearLayout.LayoutParams(Dp(720), Match));
         }
-        if (_playerScreen && Player.Current is not null) BuildPlayer(page); else { _playerScreen = false; BuildList(page); }
+        if (_playerScreen && Player.Current is not null) BuildPlayer(page); else { _playerScreen = false; if (_calendarScreen) BuildCalendar(page); else BuildList(page); }
         UpdateBack();
         SetContentView(root);
         root.RequestApplyInsets();
@@ -653,7 +666,7 @@ public sealed class MainActivity : Activity
         head.SetGravity(GravityFlags.CenterVertical);
         head.SetPadding(pad, Dp(14), pad, Dp(6));
         head.AddView(Label("AudioMark Плеер", 22, _p.Text, true), Lp(0, Wrap, 1));
-        head.AddView(Label(_all.Count > 0 ? _all.Count.ToString() : "", 14, _p.TextDim));
+        head.AddView(Label(_all.Count == 0 ? "" : _day is null ? _all.Count.ToString() : $"{_all.Count(t => t.Item.Day == _day)} из {_all.Count}", 14, _p.TextDim));
         root.AddView(head);
 
         var search = new EditText(this) { Hint = "Поиск по названию и тексту", Text = _query };
@@ -663,7 +676,16 @@ public sealed class MainActivity : Activity
         search.SetHintTextColor(new Color(_p.TextDim));
         search.Background = Box(_p.InputBg, _p.Border, Classic ? 10 : 24);
         search.SetPadding(Dp(14), Dp(11), Dp(14), Dp(11));
-        root.AddView(search, Lp(Match, Wrap, 0, pad, Dp(6), pad, Dp(8)));
+        var searchRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        searchRow.SetGravity(GravityFlags.CenterVertical);
+        searchRow.AddView(search, Lp(0, Wrap, 1));
+        searchRow.AddView(IconBtn("calendar", "Календарь выпусков", () => { _calendarScreen = true; Render(); }, _p.Text,
+            Classic ? Box(_p.PanelAlt, _p.Border, 10) : _look == "minimal" ? Touch(Color.Transparent, 24) : Touch(new Color(_p.PanelAlt), 24), Dp(11)), Lp(Dp(48), Dp(48), 0, Dp(8)));
+        root.AddView(searchRow, Lp(Match, Wrap, 0, pad, Dp(6), pad, Dp(8)));
+
+        if (_day is not null && !_scanning && !_all.Any(t => t.Item.Day == _day)) _day = null; // отрезки этого выпуска удалили
+        if (_day is { } day)
+            root.AddView(Btn($"{ReleaseDate.DayTitle(day)}   ✕ показать все", () => { _day = null; Render(); }, true, 14.5f), Lp(Match, Wrap, 0, pad, 0, pad, Dp(8)));
 
         if (PhoneUpdate.Found is not null)
         {
@@ -685,8 +707,8 @@ public sealed class MainActivity : Activity
 
         void Fill()
         {
-            _shown = _all.Where(t => TrackLibrary.Matches(t.Item, _query)).ToList();
-            list.Adapter = new TrackAdapter(this, _shown);
+            _shown = _all.Where(t => (_day is null || t.Item.Day == _day) && TrackLibrary.Matches(t.Item, _query)).ToList();
+            list.Adapter = new TrackAdapter(this, WithDays(_shown));
             empty.Visibility = _shown.Count == 0 ? ViewStates.Visible : ViewStates.Gone;
             empty.Text = _scanning ? "Ищу отрезки…"
                 : _all.Count == 0 && Prefs.Folders(this).Count == 0 ? "Отрезков пока нет.\n\nНажмите «Облако», чтобы получить их с компьютера по Wi‑Fi, или «Папки», чтобы выбрать папку на телефоне: файлы .amtrack либо звук вместе с текстовым файлом."
@@ -697,7 +719,7 @@ public sealed class MainActivity : Activity
         search.TextChanged += (_, _) => { _query = search.Text ?? ""; Fill(); };
         list.ItemClick += (_, e) =>
         {
-            var t = _shown[e.Position];
+            if (((TrackAdapter)list.Adapter!).At(e.Position) is not { } t) return; // заголовок дня
             if (t.Item.Locked) { ShowPassword(t); return; }
             int idx = Player.Queue.FindIndex(x => x.Key == t.Key);
             if (idx < 0) return;
@@ -752,15 +774,111 @@ public sealed class MainActivity : Activity
         root.AddView(bar);
     }
 
-    private sealed class TrackAdapter(MainActivity a, List<MobileTrack> items) : BaseAdapter
+    /// <summary>Список с заголовками дней (если выпусков несколько): строка — день или отрезок.</summary>
+    private static List<(DateOnly Day, MobileTrack? Track)> WithDays(List<MobileTrack> tracks)
     {
+        var rows = new List<(DateOnly, MobileTrack?)>();
+        bool headers = tracks.Select(t => t.Item.Day).Distinct().Skip(1).Any();
+        DateOnly? group = null;
+        foreach (var t in tracks)
+        {
+            if (headers && t.Item.Day != group) rows.Add((t.Item.Day, null));
+            group = t.Item.Day;
+            rows.Add((t.Item.Day, t));
+        }
+        return rows;
+    }
+
+    // ---------- календарь выпусков ----------
+
+    private void BuildCalendar(LinearLayout root)
+    {
+        int pad = Dp(16);
+        var head = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        head.SetGravity(GravityFlags.CenterVertical);
+        head.AddView(Label("Выпуски по дням", 22, _p.Text, true), Lp(0, Wrap, 1));
+        var close = Btn("✕", () => GoBack());
+        close.ContentDescription = "Вернуться к списку";
+        head.AddView(close, Lp(Dp(48), Wrap));
+        root.AddView(head, Lp(Match, Wrap, 0, pad, Dp(14), pad, Dp(6)));
+
+        LinearLayout Row(int height)
+        {
+            var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+            row.LayoutParameters = Lp(Match, Dp(height), 0, Dp(8), 0, Dp(8));
+            return row;
+        }
+        TextView Number(string text, float size, int color, bool bold = false)
+        {
+            var t = Label(text, size, color, bold);
+            t.Gravity = GravityFlags.Center;
+            return t;
+        }
+        var week = Row(30);
+        foreach (var name in new[] { "пн", "вт", "ср", "чт", "пт", "сб", "вс" }) week.AddView(Number(name, 13, _p.TextDim), Lp(0, Match, 1));
+        root.AddView(week);
+
+        var months = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        months.SetPadding(0, 0, 0, Dp(16));
+        var scroll = new ScrollView(this);
+        scroll.AddView(months);
+        root.AddView(scroll, Lp(Match, 0, 1));
+        var days = ReleaseCalendar.Days(_all.Select(t => t.Item));
+        if (days.Count == 0) months.AddView(Label("Отрезков пока нет.", 15, _p.TextDim), Lp(Match, Wrap, 0, pad, Dp(16), pad));
+        View? target = null;
+        foreach (var month in ReleaseCalendar.Months(days.Keys))
+        {
+            var title = Number(ReleaseDate.MonthTitle(month), 17, _p.Text, true);
+            months.AddView(title, Lp(Match, Wrap, 0, 0, Dp(18), 0, Dp(6)));
+            if (target is null || _day is null || month <= _day) target = title;
+            int offset = ReleaseCalendar.Offset(month), count = DateTime.DaysInMonth(month.Year, month.Month);
+            LinearLayout? row = null;
+            for (int cell = 0; cell < (offset + count + 6) / 7 * 7; cell++)
+            {
+                if (cell % 7 == 0) months.AddView(row = Row(50));
+                int day = cell - offset + 1;
+                View view = day < 1 || day > count ? new View(this) : DayCell(new DateOnly(month.Year, month.Month, day), days);
+                row!.AddView(view, Lp(0, Match, 1));
+            }
+        }
+        if (target is not null) scroll.Post(() => scroll.ScrollTo(0, target.Top - Dp(8)));
+
+        View DayCell(DateOnly date, SortedDictionary<DateOnly, int> filled)
+        {
+            if (!filled.TryGetValue(date, out int tracks)) return Number(date.Day.ToString(), 15.5f, _p.Text);
+            var cell = new FrameLayout(this) { Clickable = true, ContentDescription = $"{ReleaseDate.DayTitle(date)}, отрезков: {tracks}" };
+            cell.Click += (_, _) => { _day = date; _query = ""; _calendarScreen = false; Render(); };
+            var circle = Number(date.Day.ToString(), 15.5f, _p.AccentText, true);
+            circle.Background = Touch(new Color(_p.Accent), 21, date == _day ? new Color(_p.Text) : null);
+            cell.AddView(circle, new FrameLayout.LayoutParams(Dp(42), Dp(42), GravityFlags.Center));
+            var badge = Number(tracks.ToString(), 11, _p.Bg, true);
+            badge.SetMinWidth(Dp(18));
+            badge.SetPadding(Dp(4), 0, Dp(4), 0);
+            badge.Background = Box(_p.Text, 0, 9);
+            var place = new FrameLayout.LayoutParams(Wrap, Dp(18), GravityFlags.Top | GravityFlags.CenterHorizontal);
+            place.SetMargins(Dp(17), Dp(1), 0, 0); // от середины клетки — к правому верхнему краю кружка
+            cell.AddView(badge, place);
+            return cell;
+        }
+    }
+
+    private sealed class TrackAdapter(MainActivity a, List<(DateOnly Day, MobileTrack? Track)> items) : BaseAdapter
+    {
+        public MobileTrack? At(int position) => items[position].Track;
+        public override bool AreAllItemsEnabled() => false;
+        public override bool IsEnabled(int position) => At(position) is not null;
         public override int Count => items.Count;
         public override Java.Lang.Object? GetItem(int position) => null;
         public override long GetItemId(int position) => position;
 
         public override View GetView(int position, View? convertView, ViewGroup? parent)
         {
-            var t = items[position];
+            if (At(position) is not { } t)
+            {
+                var day = a.Label(ReleaseDate.DayTitle(items[position].Day), 13.5f, a._p.TextDim, true);
+                day.SetPadding(a.Dp(24), a.Dp(12), a.Dp(24), a.Dp(4));
+                return day;
+            }
             bool current = Player.Current?.Key == t.Key;
             var card = new LinearLayout(a) { Orientation = Orientation.Vertical };
             card.SetPadding(a.Dp(14), a.Dp(11), a.Dp(14), a.Dp(11));

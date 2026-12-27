@@ -52,15 +52,17 @@ public static class TextExport
     /// с таймкодами от начала файла (по ним плеер может подсвечивать текст во время звучания).
     /// </summary>
     public static string BuildTrackJson(string lectureTitle, string trackName, string audioFile, IReadOnlyList<SourceRange> ranges,
-        int sampleRate, long durationFrames, IEnumerable<Cue> cues, SubtitleKind kind, string? sourceUrl = null)
+        int sampleRate, long durationFrames, IEnumerable<Cue> cues, SubtitleKind kind, string? sourceUrl = null, DateOnly? released = null, string? id = null)
     {
         double Sec(long f) => Math.Round((double)f / sampleRate, 3);
         var obj = new
         {
             format = "AudioMark.Track",
             version = 1,
+            id = id ?? Guid.NewGuid().ToString("N"),
             title = trackName,
             lecture = lectureTitle,
+            released = ReleaseDate.ToMeta(released),
             audio = audioFile,
             durationSec = Sec(durationFrames),
             subtitles = kind.ToString(),
@@ -77,12 +79,13 @@ public static class TextExport
     }
 
     public static string BuildTxt(string lectureTitle, string fragmentName, IReadOnlyList<SourceRange> ranges, int sampleRate,
-        long durationFrames, IEnumerable<Cue> cues, SubtitleKind kind, string? sourceUrl = null)
+        long durationFrames, IEnumerable<Cue> cues, SubtitleKind kind, string? sourceUrl = null, DateOnly? released = null)
     {
         string? Link(SourceRange r) => YoutubeLink.At(sourceUrl, (double)r.Start / sampleRate);
         var sb = new StringBuilder();
         sb.Append("Исходная лекция: ").Append(lectureTitle).Append("\r\n");
         sb.Append("Фрагмент: ").Append(fragmentName).Append("\r\n");
+        if (released is not null) sb.Append("Дата выпуска: ").Append(ReleaseDate.Show(released)).Append("\r\n");
         if (ranges.Count == 1)
         {
             sb.Append("Исходный диапазон: ").Append(RangeText(ranges[0], sampleRate)).Append("\r\n");
@@ -140,7 +143,7 @@ public static class FragmentSaver
 {
     public static SavePlan Plan(EditState state, int sampleRate, long a, long b, string name, string lectureTitle,
         string audioDir, string textDir, EncodeSettings enc, TextOptions text, SubtitleKind kind,
-        int? trackNumber = null, int? trackTotal = null, string? filePrefix = null, bool includeRange = true, string? sourceUrl = null, TrackKey? key = null, int? markerId = null)
+        int? trackNumber = null, int? trackTotal = null, string? filePrefix = null, bool includeRange = true, string? sourceUrl = null, TrackKey? key = null, int? markerId = null, DateOnly? released = null, string? trackId = null)
     {
         a = Math.Max(0, a);
         b = Math.Min(state.Length, b);
@@ -150,13 +153,13 @@ public static class FragmentSaver
         var files = new List<(string, string)>();
         if (text.Txt && !text.Zip)
             files.Add((Path.Combine(textDir, baseName + ".txt"),
-                TextExport.BuildTxt(lectureTitle, name, ranges, sampleRate, b - a, clip.Cues, kind, sourceUrl)));
+                TextExport.BuildTxt(lectureTitle, name, ranges, sampleRate, b - a, clip.Cues, kind, sourceUrl, released)));
         if (text.Srt && !text.Zip) files.Add((Path.Combine(textDir, baseName + ".srt"), SubtitleWriter.Srt(clip.Cues, sampleRate)));
         if (text.Vtt && !text.Zip) files.Add((Path.Combine(textDir, baseName + ".vtt"), SubtitleWriter.Vtt(clip.Cues, sampleRate)));
         var zipEntries = new List<(string, string)>();
         if (text.Zip)
         {
-            zipEntries.Add(("track.json", TextExport.BuildTrackJson(lectureTitle, name, baseName + enc.Extension, ranges, sampleRate, b - a, clip.Cues, kind, sourceUrl)));
+            zipEntries.Add(("track.json", TextExport.BuildTrackJson(lectureTitle, name, baseName + enc.Extension, ranges, sampleRate, b - a, clip.Cues, kind, sourceUrl, released, trackId)));
         }
         return new SavePlan
         {

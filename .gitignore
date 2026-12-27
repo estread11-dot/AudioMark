@@ -5,3 +5,5 @@ dist/
 tests/data/
 *.user
 .vs/
+# библиотека Telegram (35 МБ), см. native/README.md
+native/win-x64/

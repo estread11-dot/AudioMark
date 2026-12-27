@@ -243,6 +243,7 @@ public partial class MainWindow : Window
 
         // Эффекты и справка
         Add("trackPassword", "Пароль для файлов .amtrack…", () => new TrackPasswordDialog(this).ShowDialog());
+        Add("telegram", "Выпуски в Telegram…", () => new TelegramWindow(this).ShowDialog(), Idle, "send", "Отправить зашифрованные отрезки в закрытую группу Telegram и получить ключ для слушателей", null, (Key.T, CS));
         Add("openTracks", "Открывать .amtrack двойным щелчком в редакторе", () => { App.Settings.OpenTrackFiles = !App.Settings.OpenTrackFiles; App.Settings.Save(); if (!AppSettings.IsTest) TrackFileType.ApplyEditor(App.Settings.OpenTrackFiles, true); }, null, null, null, () => App.Settings.OpenTrackFiles);
         Add("effects", "Обработка звука…", ShowEffects, HasDoc, "effects", "Необязательная обработка: громкость, нормализация, фейды, шумоподавление, эквалайзер", null, (Key.F7, N));
         Add("help", "Инструкция", OpenManual, null, "info", null, null, (Key.F1, N));
@@ -259,7 +260,7 @@ public partial class MainWindow : Window
     {
         (string, string[])[] menus =
         [
-            ("_Файл", ["open", "openUrl", "importSubs", "setSourceUrl", "-", "save", "saveAs", "-", "saveFragment", "cutSave", "export", "trackPassword", "openTracks", "player", "-", "#recent", "-", "close", "exit"]),
+            ("_Файл", ["open", "openUrl", "importSubs", "setSourceUrl", "-", "save", "saveAs", "-", "saveFragment", "cutSave", "export", "telegram", "trackPassword", "openTracks", "player", "-", "#recent", "-", "close", "exit"]),
             ("_Правка", ["undo", "redo", "-", "cut", "copy", "paste", "delete", "split", "-", "selectAll", "selectNone", "selectCue", "goto", "copyLink", "-", "find", "findNext", "findPrev"]),
             ("_Субтитры", ["editText", "editCue", "addCue", "-", "nextReview", "prevReview", "-", "transcribe", "importSubs2", "fetchSubs", "offset", "-", "fontUp", "fontDown"]),
             ("_Отрезки", ["markIn", "markOut", "marksOff", "marker", "markInPause", "-", "aiMark", "regionFromSel", "exportRegion", "-", "removeMarker", "renameTrack", "selectTrack", "-", "playTrackStart", "playTrackEnd", "prevTrack", "nextTrack", "-", "tracksPanel"]),
@@ -315,7 +316,7 @@ public partial class MainWindow : Window
     private void BuildToolbar()
     {
         string[] ids = ["open", "openUrl", "save", "|", "undo", "redo", "|", "toolSelect", "toolScissors", "toolZoom", "|", "cut", "copy", "paste", "delete", "split", "|",
-            "markIn", "markOut", "marksOff", "tracksPanel", "editText", "|", "zoomIn", "zoomOut", "zoomSel", "zoomAll", "|", "saveFragment", "cutSave", "export", "player", "|", "effects"];
+            "markIn", "markOut", "marksOff", "tracksPanel", "editText", "|", "zoomIn", "zoomOut", "zoomSel", "zoomAll", "|", "saveFragment", "cutSave", "export", "telegram", "player", "|", "effects"];
         foreach (var id in ids)
         {
             if (id == "|") { ToolBarPanel.Children.Add(ToolSeparator()); continue; }

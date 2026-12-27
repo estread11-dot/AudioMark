@@ -10,6 +10,9 @@ if (-not $SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw 'Тесты ядра не пройдены' }
 }
 
+# Без библиотеки Telegram редактор соберётся, но отправка выпусков работать не будет
+if (-not (Test-Path native\win-x64\tdjson.dll)) { throw 'Нет native\win-x64\tdjson.dll — см. native\README.md' }
+
 $pub = Join-Path $root 'build\publish'
 if (Test-Path $pub) { Remove-Item $pub -Recurse -Force }
 dotnet publish src\AudioMark.App -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=true -p:DebugType=none -o $pub

@@ -20,7 +20,12 @@ public sealed record TimelineHit(TimelineZone Zone, long Frame, Cue? Cue, Marker
 /// </summary>
 public sealed class TimelineView : FrameworkElement
 {
-    private const double RulerH = 28, MarkerH = 24;
+    private const double RulerH = 28;
+    private double MarkerH => Compact ? 0 : 24;
+
+    /// <summary>Только волна с метками и курсором, без текста и списка отрезков, — дорожка в окне отрезка.</summary>
+    public bool Compact { get; init; }
+
     public const double MinFpp = 0.25;
 
     private Document? _doc;
@@ -93,6 +98,7 @@ public sealed class TimelineView : FrameworkElement
         _autoScroll.Tick += (_, _) => AutoScrollTick();
         LoadTheme();
         App.ThemeChanged += LoadTheme;
+        Unloaded += (_, _) => { if (Compact) App.ThemeChanged -= LoadTheme; }; // дорожка живёт вместе со своим окном
         SizeChanged += (_, _) => { ClampView(); DrawOverlays(); ViewChanged?.Invoke(); };
     }
 
@@ -133,7 +139,7 @@ public sealed class TimelineView : FrameworkElement
     private double DefaultSubHeight => Math.Ceiling(_subFont * 1.34 * 3) + 20;
 
     /// <summary>Высота поля субтитров. Границу между волной и текстом можно перетаскивать мышью.</summary>
-    public double SubHeight => _subUser > 0
+    public double SubHeight => Compact ? 0 : _subUser > 0
         ? Math.Clamp(_subUser, Math.Ceiling(_subFont * 1.34) + 20, Math.Max(60, ActualHeight - RulerH - MarkerH - 60))
         : DefaultSubHeight;
 
@@ -377,11 +383,14 @@ public sealed class TimelineView : FrameworkElement
         DrawRuler(dc, w);
         DrawWave(dc, st, w, waveTop, waveH);
         DrawSplits(dc, st, w, waveTop, waveH);
+        if (!Compact)
+        {
         DrawTracks(dc, st, w, h);
         DrawCues(dc, st, w, subTop, subH);
         dc.DrawLine(_borderPen, new Point(0, Snap(subTop) - 1), new Point(w, Snap(subTop) - 1));
         // ручка: за эту границу можно тянуть, меняя высоту волны и поля текста
         dc.DrawRoundedRectangle(_drag == Drag.Splitter ? _accent : _dim, null, new Rect(Math.Round(w / 2) - 24, Math.Round(subTop) - 3, 48, 5), 2.5, 2.5);
+        }
         dc.DrawLine(_borderPen, new Point(0, Snap(waveTop) - 1), new Point(w, Snap(waveTop) - 1));
 
         if (HasSelection)
@@ -741,7 +750,7 @@ public sealed class TimelineView : FrameworkElement
         _downX = _lastX = p.X;
         _moved = false;
 
-        if (Math.Abs(p.Y - SubTop) <= 5)
+        if (!Compact && Math.Abs(p.Y - SubTop) <= 5)
         {
             if (clicks == 2) { UserSubHeight = -1; SubHeightChanged?.Invoke(); return; }
             _drag = Drag.Splitter;
@@ -763,6 +772,17 @@ public sealed class TimelineView : FrameworkElement
         {
             _drag = Drag.Cursor;
             _anchor = hit.Frame;
+            CaptureMouse();
+            _autoScroll.Start();
+            return;
+        }
+
+        if (Compact)
+        {
+            // выделять здесь нечего: нажатие ставит курсор, и его можно сразу вести дальше
+            _drag = Drag.Cursor;
+            _anchor = hit.Frame;
+            SetCursor(hit.Frame, true, false);
             CaptureMouse();
             _autoScroll.Start();
             return;
@@ -839,7 +859,7 @@ public sealed class TimelineView : FrameworkElement
         }
         if (_drag == Drag.None)
         {
-            if (Math.Abs(p.Y - SubTop) <= 5) { Cursor = Cursors.SizeNS; SetHover(-1); return; }
+            if (!Compact && Math.Abs(p.Y - SubTop) <= 5) { Cursor = Cursors.SizeNS; SetHover(-1); return; }
             if (_tool != TimelineTool.Select) Cursor = _tool == TimelineTool.Scissors ? Cursors.Cross : Cursors.Hand;
             if (_tool == TimelineTool.Scissors) SetHover(p.Y >= RulerH + MarkerH ? p.X : -1);
             if (_tool == TimelineTool.Select)
@@ -898,6 +918,8 @@ public sealed class TimelineView : FrameworkElement
 
     /// <summary>Метку начала или конца передвигают мышью.</summary>
     public event Action<long>? MarkMoved;
+    /// <summary>Метку отпустили на новом месте.</summary>
+    public event Action? MarkDropped;
 
     private void AutoScrollTick()
     {
@@ -937,6 +959,9 @@ public sealed class TimelineView : FrameworkElement
                 if (HasSelection) break;
                 SetCursor(_anchor, true, false); // рука дрогнула, но выделения не вышло — это обычный щелчок
                 UserSeek?.Invoke(_anchor);
+                break;
+            case Drag.MarkIn or Drag.MarkOut:
+                if (_moved) MarkDropped?.Invoke();
                 break;
             case Drag.Marker:
                 if (_moved) MarkerMoved?.Invoke(_dragMarkerId, _dragMarkerEnd, _dragMarkerPos);

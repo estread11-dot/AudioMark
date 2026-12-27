@@ -36,6 +36,8 @@ public partial class App : Application
         };
         Settings = PlayerSettings.Load();
         PasswordStore.Dir = PlayerSettings.Dir;
+        // проверка с учебным Telegram: действует только вместе с отдельной папкой настроек
+        if (PlayerSettings.TestProfile is not null && Environment.GetEnvironmentVariable("AUDIOMARK_BOTAPI") is { Length: > 0 } server) AudioMark.Core.Telegram.BotApi.Server = server;
         PasswordStore.Load();
         // служебный запуск на тестовой библиотеке: папки заданы в командной строке, настройки пользователя не изменяются
         int fa = Array.IndexOf(e.Args, "--folders");
@@ -148,6 +150,9 @@ public sealed class PlayerSettings
             return d;
         }
     }
+
+    /// <summary>Сюда складываются отрезки, полученные по ключу.</summary>
+    public static string ReleasesDir => Path.Combine(TestProfile ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "AudioMark"), "Выпуски");
 
     private static string FilePath => Path.Combine(Dir, "player.json");
     public static string CacheDir => TestProfile is { } test ? Path.Combine(test, "player-cache") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AudioMark", "player-cache");

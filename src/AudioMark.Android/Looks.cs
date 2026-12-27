@@ -70,8 +70,17 @@ public sealed class PlayerIcon : Drawable
         var b = Bounds;
         float scale = Math.Min(b.Width(), b.Height()) / 24f;
         using var path = new Android.Graphics.Path();
+        _paint.SetStyle(_kind == "calendar" ? Paint.Style.Stroke : Paint.Style.FillAndStroke); // календарь — контур, остальное залито
         switch (_kind)
         {
+            case "calendar":
+                Bar(path, 4, 6, 20, 20);
+                foreach (var (x1, y1, x2, y2) in new[] { (4f, 10.5f, 20f, 10.5f), (8f, 3.5f, 8f, 7.5f), (16f, 3.5f, 16f, 7.5f), (8f, 14f, 10f, 14f), (14f, 14f, 16f, 14f), (8f, 17f, 10f, 17f) })
+                {
+                    path.MoveTo(x1, y1);
+                    path.LineTo(x2, y2);
+                }
+                break;
             case "play": Triangle(path, 8, 4.8f, 19.5f, 12, 8, 19.2f); break;
             case "pause": Bar(path, 6.5f, 5, 9.5f, 19); Bar(path, 14.5f, 5, 17.5f, 19); break;
             // все контуры обходятся по часовой стрелке, иначе при FillAndStroke один из них выходит пустым

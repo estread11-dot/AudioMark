@@ -20,6 +20,7 @@ public sealed class YtInfo
     public string Id { get; set; } = "";
     public string Title { get; set; } = "";
     public string Uploader { get; set; } = "";
+    public DateOnly? Uploaded { get; set; }
     public double Duration { get; set; }
     public List<YtFormat> AudioFormats { get; } = new();
     public string? AuthorSubLang { get; set; }
@@ -162,7 +163,8 @@ public static partial class YtDlp
             Id = S(root, "id") ?? "",
             Title = S(root, "title") ?? "Без названия",
             Uploader = S(root, "uploader") ?? S(root, "channel") ?? "",
-            Duration = D(root, "duration")
+            Duration = D(root, "duration"),
+            Uploaded = DateOnly.TryParseExact(S(root, "release_date") ?? S(root, "upload_date"), "yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var day) ? day : null
         };
         if (root.TryGetProperty("formats", out var formats) && formats.ValueKind == JsonValueKind.Array)
         {
@@ -250,12 +252,17 @@ public static partial class YtDlp
         });
 
     /// <summary>Ссылка, по которой был загружен файл (сохраняется рядом со звуком), или null.</summary>
-    public static string? SavedUrlFor(string audioPath)
+    public static string? SavedUrlFor(string audioPath) => SavedLine(audioPath, 0);
+
+    /// <summary>День выхода ролика на YouTube, записанный при загрузке.</summary>
+    public static DateOnly? SavedDateFor(string audioPath) => ReleaseDate.FromMeta(SavedLine(audioPath, 1));
+
+    private static string? SavedLine(string audioPath, int index)
     {
         try
         {
             var p = Path.Combine(Path.GetDirectoryName(audioPath)!, Path.GetFileNameWithoutExtension(audioPath) + ".url.txt");
-            return File.Exists(p) ? File.ReadAllText(p).Trim() : null;
+            return File.Exists(p) && File.ReadAllLines(p) is { } lines && lines.Length > index ? lines[index].Trim() : null;
         }
         catch { return null; }
     }
@@ -330,7 +337,7 @@ public static partial class YtDlp
         if (audio is null)
             throw new InvalidOperationException("Не удалось загрузить звук:\n" + ProcessRunner.LastLines(r.StdErr, 4) + NetworkHint(r.StdErr));
 
-        try { await File.WriteAllTextAsync(Path.Combine(dir, stem + ".url.txt"), info.Url, ct).ConfigureAwait(false); } catch (IOException) { /* не критично */ }
+        try { await File.WriteAllTextAsync(Path.Combine(dir, stem + ".url.txt"), info.Uploaded is null ? info.Url : info.Url + "\n" + ReleaseDate.ToMeta(info.Uploaded), ct).ConfigureAwait(false); } catch (IOException) { /* не критично */ }
 
         if (!withSubtitles)
         {

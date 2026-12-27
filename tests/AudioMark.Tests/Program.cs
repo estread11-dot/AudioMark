@@ -3,6 +3,8 @@
 using System.Diagnostics;
 using System.Text;
 using AudioMark.Core;
+using AudioMark.Core.Telegram;
+using AudioMark.Tests;
 
 Console.OutputEncoding = Encoding.UTF8;
 bool perf = args.Contains("--perf");
@@ -598,6 +600,207 @@ Section("7п. Готовый .amtrack открывается, подрезает
     }
 }
 
+// ---------- 7р ----------
+Section("7р. Исходная лекция найдена: готовый отрезок можно удлинить");
+{
+    string dir = Path.Combine(outDir, "Удлинение");
+    using var full = await Document.ImportAsync(lecture, null, SubtitleKind.None, null, default);
+    var mono = new EncodeSettings { AacBitrate = 80 };
+    var plan = FragmentSaver.Plan(full.State, R, 1000L * R, 1040L * R, "Удлинить", "Лекция 26.12.2026", dir, dir, mono, new TextOptions { Zip = true }, SubtitleKind.None, released: new DateOnly(2026, 12, 26));
+    await FragmentSaver.SaveAsync(plan, full.State, full.Pcm, mono, null, null, default);
+    using var f = await TrackFile.OpenAsync(plan.ZipPath!, null, default);
+    Check(!await f.AttachAsync(pauseFile, null, null, default) && f.Whole is null, "Чужая запись не подключается: звук на этом месте другой");
+    Check(await f.AttachAsync(lecture, null, null, default) && f.Saved == (1000L * R, 1040L * R) && f.View.State.Length == full.State.Length, "Своя лекция подключена, отрезок стоит на своём месте");
+    string path = await f.SaveAsync(995L * R, 1050L * R, f.Title, default);
+    var item = TrackLibrary.TryReadPackage(path)!;
+    string snd = Path.Combine(outDir, "удлинённый.m4a");
+    long was = f.Doc.Audio.Info.BitRate;
+    TrackPackage.ExtractAudio(path, snd);
+    var probe = await MediaInfo.ProbeAsync(snd);
+    Check(Math.Abs(item.DurationSec - 55) < 0.001 && Math.Abs(probe.Duration - 55) < 0.05 && item.SourceStartSec is > 994.99 and < 995.01 && item.Released == new DateOnly(2026, 12, 26) && Path.GetFileName(path) == "Удлинить [00-16-35–00-17-30].amtrack" && probe.BitRate > 40000 && probe.Codec == "aac",
+        "Удлинён с двух сторон: длина, время, имя и дата верны, качество прежнее", $"{Path.GetFileName(path)}, {probe.Duration:0.00} с, {was / 1000} → {probe.BitRate / 1000} кбит/с");
+}
+{
+    string dir = Path.Combine(outDir, "Укоротить при лекции");
+    using var full = await Document.ImportAsync(lecture, null, SubtitleKind.None, null, default);
+    var plan = FragmentSaver.Plan(full.State, R, 1000L * R, 1040L * R, "Короче", "Лекция", dir, dir, enc, new TextOptions { Zip = true }, SubtitleKind.None);
+    await FragmentSaver.SaveAsync(plan, full.State, full.Pcm, enc, null, null, default);
+    string before = Path.Combine(outDir, "до.m4a"), after = Path.Combine(outDir, "после.m4a");
+    TrackPackage.ExtractAudio(plan.ZipPath!, before);
+    using (var f = await TrackFile.OpenAsync(plan.ZipPath!, null, default))
+    {
+        await f.AttachAsync(lecture, null, null, default);
+        string same = await f.SaveAsync(f.Saved.A, f.Saved.B, f.Title, default);
+        TrackPackage.ExtractAudio(same, after);
+        Check(File.ReadAllBytes(before).AsSpan().SequenceEqual(File.ReadAllBytes(after)), "Границы не трогали — звук не изменился ни на байт");
+        string cut = await f.SaveAsync(1005L * R, 1030L * R, f.Title, default);
+        Check(Math.Abs(TrackLibrary.TryReadPackage(cut)!.DurationSec - 25) < 0.001, "Укорачивается по-прежнему без перекодирования");
+    }
+}
+
+// ---------- 7с ----------
+Section("7с. Дата выпуска и календарь");
+{
+    DateOnly D(int y, int m, int d) => new(y, m, d);
+    Check(ReleaseDate.InText("Ответы на вопросы подписчиков Патреон 26.12.2026") == D(2026, 12, 26) && ReleaseDate.InText("2026-03-05 эфир") == D(2026, 3, 5) && ReleaseDate.InText("Встреча 7 марта 2025 г.") == D(2025, 3, 7)
+          && ReleaseDate.InText("9 мая 2024") == D(2024, 5, 9) && ReleaseDate.InText("эфир 01.02.26") == D(2026, 2, 1), "Дата находится в названии в разных видах");
+    Check(ReleaseDate.InText("Отрезок [00-48-54–00-51-23]") is null && ReleaseDate.InText("Глава 31.13.2026") is null && ReleaseDate.InText("Том 12, часть 3") is null && ReleaseDate.InText("") is null, "Время в имени файла и случайные числа датой не считаются");
+    Check(ReleaseDate.TryParse(" ", out var none) && none is null && ReleaseDate.TryParse("26.12.2026", out var typed) && typed == D(2026, 12, 26) && !ReleaseDate.TryParse("завтра", out _), "Поле даты: пусто, дата, непонятное");
+    var made = new DateTime(2026, 9, 5);
+    TrackItem T(string title, string lec, double at, DateOnly? rel = null) => new() { Title = title, Lecture = lec, SourceStartSec = at, Released = rel, Modified = made };
+    var items = new List<TrackItem> { T("в", "Эфир 19.12.2026", 50), T("б", "Эфир 26.12.2026", 900), T("а", "Эфир 26.12.2026", 100), T("г", "Без даты", 5), T("д", "Эфир 26.12.2026", 1, D(2026, 10, 1)) };
+    Check(string.Concat(ReleaseCalendar.Sorted(items, t => t).Select(t => t.Title)) == "абвдг" && items[3].Day == D(2026, 9, 5) && items[4].Day == D(2026, 10, 1), "Порядок: свежие выпуски выше, внутри — как в лекции; дата из файла важнее названия");
+    var days = ReleaseCalendar.Days(items);
+    Check(days.Count == 4 && days[D(2026, 12, 26)] == 2 && string.Join(",", ReleaseCalendar.Months(days.Keys).Select(m => m.Month)) == "9,10,11,12" && ReleaseCalendar.Offset(D(2026, 12, 1)) == 1 && ReleaseCalendar.Offset(D(2026, 11, 1)) == 6
+          && ReleaseCalendar.Months([D(1990, 1, 1), D(2026, 12, 1)]).Count == 2, "Месяцы идут подряд, недели начинаются с понедельника, старый файл не даёт сотен пустых месяцев");
+    Check(TrackLibrary.ParseTxt(TextExport.BuildTxt("Л", "Ф", [new SourceRange(0, R)], R, R, [], SubtitleKind.None, null, D(2026, 12, 26)), "x").Released == D(2026, 12, 26), "Дата есть и в текстовом файле");
+    string media = Path.Combine(outDir, "ролик.m4a");
+    File.WriteAllText(Path.ChangeExtension(media, ".url.txt"), "https://youtu.be/x\n2026-11-03");
+    File.WriteAllText(Path.Combine(outDir, "прежний.url.txt"), "https://youtu.be/y\n");
+    Check(YtDlp.SavedUrlFor(media) == "https://youtu.be/x" && YtDlp.SavedDateFor(media) == D(2026, 11, 3) && YtDlp.SavedUrlFor(Path.Combine(outDir, "прежний.m4a")) == "https://youtu.be/y" && YtDlp.SavedDateFor(Path.Combine(outDir, "прежний.m4a")) is null, "День выхода ролика YouTube запоминается; прежние загрузки читаются");
+}
+
+// ---------- 7т ----------
+Section("7т. Закрытая группа Telegram (учебный Telegram на этом компьютере, без интернета)");
+{
+    using var tg = new FakeTelegram(47931);
+    BotApi.Server = tg.Address;
+    string box = Path.Combine(outDir, "telegram"), lib = Path.Combine(box, "у владельца"), work = Path.Combine(box, "работа"), hers = Path.Combine(box, "у слушателя");
+    Directory.CreateDirectory(lib);
+    // файлы владельца: без пароля, с его собственным паролем и большой, который придётся делить
+    TrackPasswords.Set(["личный пароль владельца"]);
+    var ownKey = TrackKey.Derive("личный пароль владельца", TrackKey.NewSalt());
+    async Task<string> Clip(string title, int from, int sec, TrackKey? key, EncodeSettings e)
+    {
+        var p = FragmentSaver.Plan(original, R, (long)from * R, (long)(from + sec) * R, title, "Эфир 26.12.2026", lib, lib, e, new TextOptions { Zip = true }, SubtitleKind.Manual, key: key, released: new DateOnly(2026, 12, 26));
+        await FragmentSaver.SaveAsync(p, original, doc.Pcm, e, null, null, default);
+        return p.ZipPath!;
+    }
+    string one = await Clip("Первый", 100, 20, null, enc), two = await Clip("Второй", 200, 20, ownKey, enc);
+    string big = await Clip("Длинный", 300, 300, null, new EncodeSettings { Format = AudioFormat.Wav });
+    List<TrackItem> Lib() => TrackLibrary.Scan([lib]).OrderBy(t => t.SourceStartSec).ToList();
+
+    // ---------- вход ----------
+    var td = new TdClient(tg);
+    var steps = new List<SignInStep>();
+    var account = new TelegramAccount(td, Path.Combine(box, "td"), new TelegramKeys(0, "", "ключ базы"), "1");
+    account.Changed += st => { lock (steps) steps.Add(st.Step); };
+    async Task Until(SignInStep step) { for (int i = 0; i < 300 && account.State.Step != step; i++) await Task.Delay(10); if (account.State.Step != step) throw new Exception($"ждали {step}, стоит {account.State}"); }
+    async Task<string> Refused(Func<Task> act) { try { await act(); return ""; } catch (Exception e) { return TelegramText.Explain(e); } }
+    await account.StartAsync();
+    await Until(SignInStep.NeedKeys);
+    await account.UseKeysAsync(new TelegramKeys(1, "bad", "ключ базы"));
+    for (int i = 0; i < 200 && account.State is not { Step: SignInStep.NeedKeys, Detail.Length: > 0 }; i++) await Task.Delay(10);
+    string badKeys = account.State.Detail;
+    await account.UseKeysAsync(new TelegramKeys(12345, "0123456789abcdef", "ключ базы"));
+    await Until(SignInStep.NeedPhone);
+    string badPhone = await Refused(() => account.SendPhoneAsync("12"));
+    await account.SendPhoneAsync("+79001234567");
+    await Until(SignInStep.NeedCode);
+    string badCode = await Refused(() => account.SendCodeAsync("00000"));
+    await account.SendCodeAsync("12345");
+    await Until(SignInStep.NeedPassword);
+    string badPass = await Refused(() => account.SendPasswordAsync("0"));
+    await account.SendPasswordAsync("1234");
+    await Until(SignInStep.Ready);
+    Check(badKeys.Contains("API ID") && badPhone.Contains("Номер") && badCode.Contains("Код неверный") && badPass.Contains("пароль неверный") && account.State.Detail == "Учебный аккаунт", "Вход по шагам: ключи, номер, код, облачный пароль; отказы объясняются словами", $"{badKeys} | {badCode}");
+
+    // ---------- группа и бот ----------
+    var state = new PublisherState();
+    int saves = 0;
+    string kept = System.Text.Json.JsonSerializer.Serialize(state); // пустое состояние тоже сохраняется
+    var pub = new Publisher(td, state, work, () => { saves++; kept = System.Text.Json.JsonSerializer.Serialize(state); });
+    await pub.CreateGroupAsync("AudioMark — выпуски");
+    string badToken = await Refused(() => pub.ConnectBotAsync("не токен", default)), alien = await Refused(() => pub.ConnectBotAsync("7000000001:AAчужой".Replace("чужой", "ForeignToken_0123456789abcdefgh"), default));
+    await pub.ConnectBotAsync("  " + FakeTelegram.BotToken + "\n", default);
+    var rights = tg.RightsOf(state.ChatId)!;
+    Check(badToken.Contains("BotFather") && alien.Contains("не узнал") && state.Ready && rights.Count(r => r.Key != "@type") == 1 && (bool)rights["can_manage_chat"]!, "Группа создана, бот добавлен без права писать и удалять; неверный токен отвергается", string.Join(", ", rights.Select(r => r.Key)));
+
+    // ---------- ключ ----------
+    string keyText = state.Key().Text();
+    var broken = keyText.ToCharArray(); broken[20] = broken[20] == 'A' ? 'B' : 'A';
+    var parsed = ListenerKey.Parse("  " + keyText.ToLowerInvariant().Replace("-", " - ") + "\r\n")!;
+    Check(keyText.StartsWith("AM1-") && parsed.BotToken == FakeTelegram.BotToken && parsed.ChatId == state.ChatId && parsed.Secret.SequenceEqual(state.Key().Secret) && ListenerKey.Parse(state.Key().Link())!.ChatId == state.ChatId,
+        "Ключ читается с пробелами, переносами и маленькими буквами", $"{keyText.Length} знаков");
+    Check(ListenerKey.Parse(new string(broken)) is null && ListenerKey.Parse(keyText[..^6]) is null && ListenerKey.Parse("привет") is null && !keyText.Contains("12345") && !JsonForKey(state).Contains("0123456789abcdef"), "Испорченный или неполный ключ не принимается; API ID и Hash в нём нет");
+    static string JsonForKey(PublisherState st) => Encoding.Latin1.GetString(Encoding.ASCII.GetBytes(st.Key().Text())) + st.Key().BotToken;
+    Check(await ReleaseClient.SyncAsync(state.Key(), hers, null, default) is null, "Пока ничего не отправлено, слушателю нечего скачивать");
+
+    // ---------- отправка ----------
+    var progress = new List<double>();
+    await pub.SendAsync(Lib(), new SyncSend(p => { lock (progress) progress.Add(p.Done + p.Fraction); }), default);
+    var stored = tg.Files(state.ChatId);
+    string everything = string.Concat(stored.Select(f => f.Name + Encoding.Latin1.GetString(f.Data)));
+    Check(stored.Count == 5 && !everything.Contains("Первый") && !everything.Contains(Encoding.Latin1.GetString(Encoding.UTF8.GetBytes("Первый"))) && !everything.Contains(Encoding.Latin1.GetString(Encoding.UTF8.GetBytes("Эфир"))) && stored.All(f => f.Data.Length <= BotApi.MaxDownload) && !Directory.EnumerateFiles(work).Any(),
+        "В группе только зашифрованные файлы со случайными именами; большой разделён; временных файлов не осталось", $"файлов {stored.Count}: {string.Join(", ", stored.Select(f => f.Data.Length))}");
+    Check(progress.Count > 5 && progress.Zip(progress.Skip(1), (x, y) => y >= x).All(v => v) && saves > 5, "Ход отправки только растёт, состояние сохраняется после каждого файла");
+
+    // ---------- слушатель ----------
+    TrackPasswords.Set([]);
+    var got = (await ReleaseClient.SyncAsync(ListenerKey.Parse(keyText)!, hers, null, default))!;
+    bool lockedBefore = TrackLibrary.Scan([hers]).All(t => t.Locked);
+    TrackPasswords.Set(got.Passwords);
+    var items = TrackLibrary.Scan([hers]).OrderBy(t => t.SourceStartSec).ToList();
+    string heard = Path.Combine(outDir, "услышано.wav"), sentWav = Path.Combine(outDir, "отправлено.wav");
+    TrackPackage.ExtractAudio(items[2].AudioPath, heard);
+    TrackPackage.ExtractAudio(big, sentWav);
+    Check(got is { Added: 3, Removed: 0, Total: 3 } && lockedBefore && string.Join(",", items.Select(t => t.Title)) == "Первый,Второй,Длинный" && items.All(t => !t.Locked && t.Day == new DateOnly(2026, 12, 26) && t.Cues.Count > 0) && File.ReadAllBytes(heard).AsSpan().SequenceEqual(File.ReadAllBytes(sentWav)),
+        "Слушатель по одному ключу получил все отрезки: текст, дата и звук на месте; на диске они зашифрованы", $"{new FileInfo(big).Length / 1_000_000} МБ собрано из частей без потерь");
+    string alienFile = Path.Combine(hers, "чужая заметка.txt");
+    File.WriteAllText(alienFile, "не трогать");
+    int before = tg.Uploads;
+    TrackPasswords.Set(["личный пароль владельца"]);
+    await pub.SendAsync(Lib(), null, default);
+    var again = (await ReleaseClient.SyncAsync(state.Key(), hers, null, default))!;
+    Check(tg.Uploads == before && again is { Added: 0, Removed: 0 }, "Повторная отправка и проверка ничего лишнего не гоняют");
+
+    var reread = System.Text.Json.JsonSerializer.Deserialize<PublisherState>(kept)!;
+    Check(reread.Ready && reread.Key().Text() == keyText && reread.Index.Items.Count == 3 && reread.Password == state.Password && reread.IndexMessage == state.IndexMessage && !kept.Contains("HasBot"), "Состояние группы переживает перезапуск редактора");
+
+    // ---------- правка, удаление, обрыв ----------
+    using (var f = await TrackFile.OpenAsync(one, null, default)) one = await f.SaveAsync(0, 10L * f.Doc.SampleRate, "Первый исправлен", default);
+    tg.FailUploads = 1;
+    string refused = await Refused(() => pub.SendAsync(Lib(), null, default));
+    await pub.SendAsync(Lib(), null, default);
+    await pub.RemoveAsync([Publisher.IdOf(Lib().Single(t => t.Title == "Второй"))], default);
+    var third = (await ReleaseClient.SyncAsync(state.Key(), hers, null, default))!;
+    TrackPasswords.Set(third.Passwords);
+    var left = TrackLibrary.Scan([hers]).OrderBy(t => t.SourceStartSec).ToList();
+    Check(refused.Contains("Нет связи") && third is { Added: 1, Removed: 1, Total: 2 } && string.Join(",", left.Select(t => t.Title)) == "Первый исправлен,Длинный" && Math.Abs(left[0].DurationSec - 10) < 0.01 && File.Exists(alienFile) && tg.Files(state.ChatId).Count == 4,
+        "После обрыва отправка продолжается; исправленный отрезок заменил прежний, удалённый исчез, чужие файлы не тронуты", $"в группе {tg.Files(state.ChatId).Count}");
+
+    // ---------- восстановление и смена ключа ----------
+    var fresh = new PublisherState();
+    var second = new Publisher(td, fresh, work, () => { });
+    await second.RestoreAsync(ListenerKey.Parse(keyText)!, default);
+    Check(fresh.Ready && fresh.Index.Items.Count == 2 && fresh.ChatTitle == "AudioMark — выпуски" && fresh.IndexMessage == state.IndexMessage, "На новом компьютере группа подключается по ключу");
+    var oldKey = state.Key();
+    await pub.ChangeKeyAsync(default);
+    TrackPasswords.Set(["личный пароль владельца"]);
+    await pub.SendAsync(Lib(), null, default); // «Второй» снова в группе — уже под новым паролем
+    string denied = await Refused(() => ReleaseClient.SyncAsync(oldKey, hers, null, default));
+    string newcomer = Path.Combine(box, "новый слушатель");
+    var all = (await ReleaseClient.SyncAsync(state.Key(), newcomer, null, default))!;
+    TrackPasswords.Set(all.Passwords);
+    Check(denied.Contains("сменил") && TrackLibrary.Scan([hers]).Count(t => !t.Locked) == 2 && all.Total == 3 && TrackLibrary.Scan([newcomer]).All(t => !t.Locked) && all.Passwords.Count == 2, "Ключ сменён: по старому нового не видно, скачанное осталось; по новому открывается всё, и старое, и новое");
+    TrackPasswords.Set([all.Passwords[0]]);
+    Check(TrackLibrary.Scan([newcomer]).Single(t => t.Locked).AudioPath.Contains("Второй"), "Прежним паролем новые файлы не открыть");
+    tg.TokenRevoked = true;
+    string dead = await Refused(() => ReleaseClient.SyncAsync(state.Key(), newcomer, null, default));
+    tg.TokenRevoked = false;
+    Check(dead.Contains("Ключ не действует") && Directory.GetFiles(newcomer, "*.amtrack").Length == 3, "Боту закрыли доступ: понятное сообщение, скачанное не удаляется");
+    // злой список не может записать файл мимо папки
+    state.Index = state.Index with { Items = [state.Index.Items[0] with { Id = "x", Name = "..\\..\\злой.amtrack" }, state.Index.Items[1] with { Id = "y", Name = "злой.exe" }] };
+    state.Unpublished = true;
+    await pub.PublishAsync(default);
+    string trap = Path.Combine(box, "ловушка", "папка");
+    var bad = (await ReleaseClient.SyncAsync(state.Key(), trap, null, default))!;
+    Check(bad.Total == 0 && !Directory.EnumerateFiles(Path.Combine(box, "ловушка"), "злой*", SearchOption.AllDirectories).Any(), "Опасные имена файлов из списка отбрасываются");
+    await account.CloseAsync(TimeSpan.FromSeconds(3));
+    TrackPasswords.Set([]);
+    BotApi.Server = "https://api.telegram.org";
+}
+
 // ---------- 7г ----------
 Section("7г. Разметка вопросов: подготовка текста и сборка отрезков (без вызова модели)");
 {
@@ -833,6 +1036,18 @@ Section("7л. Облако: телефон забирает отрезки с к
 }
 
 // ---------- 7м ----------
+{
+    // пароли к закрытым отрезкам телефон получает вместе с файлами
+    string code = Cloud.NewCode(), box = Path.Combine(outDir, "телефон с паролем");
+    using var server = new CloudServer(() => TrackLibrary.Scan([Path.Combine(outDir, "С паролем")]), code, 47911, false, System.Net.IPAddress.Loopback, () => ["пароль для телефона", "кор"]);
+    server.Start();
+    var r = await CloudClient.SyncAsync(code, "127.0.0.1:47911", box, null, default, 47911);
+    using var older = new CloudServer(() => TrackLibrary.Scan([Path.Combine(outDir, "С паролем")]), code, 47912, false, System.Net.IPAddress.Loopback);
+    older.Start();
+    var r2 = await CloudClient.SyncAsync(code, "127.0.0.1:47912", box, null, default, 47912);
+    Check(r.Downloaded > 0 && r.Passwords.SequenceEqual(["пароль для телефона"]) && r2.Passwords.Count == 0, "Компьютер передаёт телефону пароли вместе с отрезками; без них синхронизация работает как раньше");
+}
+
 Section("7м. Своя загрузка компонентов распознавания (на поддельном сервере, без интернета)");
 {
     string dir = Path.Combine(outDir, "Компоненты"), src = Path.Combine(dir, "src"), target = Path.Combine(dir, "speech");
@@ -1068,6 +1283,11 @@ if (OperatingSystem.IsWindows())
 
 Console.WriteLine($"\nИТОГО: пройдено {passed}, не пройдено {failed}");
 return failed == 0 ? 0 : 1;
+
+sealed class SyncSend(Action<SendProgress> a) : IProgress<SendProgress>
+{
+    public void Report(SendProgress value) => a(value);
+}
 
 sealed class SyncProgress2(Action<OpProgress> a) : IProgress<OpProgress>
 {

@@ -156,7 +156,8 @@ public sealed class ExportDialog : ThemedWindow
     private readonly List<(CheckBox Box, Track Track)> _tracks = new();
     private readonly CheckBox _zip = new() { Content = "Один защищённый файл AudioMark (.amtrack): звук, текст и ссылка внутри" };
     private readonly TextBlock _lock = Ui.Text("", 12, true);
-    private readonly FragmentPreview? _fragPreview;
+    private readonly SegmentEditor? _editor;
+    private readonly TextBox _date;
     private readonly PreviewHost? _host;
     private readonly CheckBox _replace = new();
     private readonly List<string> _previous;
@@ -166,7 +167,7 @@ public sealed class ExportDialog : ThemedWindow
     public ExportRequest? Result { get; private set; }
     /// <summary>Границы отрезка; в этом окне их можно подвинуть.</summary>
     public (long A, long B) Range => (_selA, _selB);
-    internal FragmentPreview? Preview => _fragPreview;
+    internal SegmentEditor? Editor => _editor;
     internal TextBox NameBox => _name;
 
     public ExportDialog(Window owner, Document doc, ExportMode mode, long selA, long selB, string defaultName, Func<Window, bool>? editText = null, PreviewHost? host = null, IReadOnlyList<string>? previous = null)
@@ -187,7 +188,7 @@ public sealed class ExportDialog : ThemedWindow
         var s = App.Settings;
         var body = new StackPanel();
         var st = doc.State;
-        int R = doc.SampleRate;
+        _date = DateField.Make(doc.Released);
 
         if (mode == ExportMode.Export)
         {
@@ -239,6 +240,14 @@ public sealed class ExportDialog : ThemedWindow
                 body.Children.Add(Ui.Row("Ссылка на YouTube", lg));
             }
         }
+        if (_previous.Count > 0)
+        {
+            _replace.Content = Ui.Text("Заменить прежний файл: " + Path.GetFileName(_previous[0]), 13);
+            _replace.IsChecked = true;
+            _replace.ToolTip = "Этот отрезок уже экспортировали. Прежний файл уйдёт в корзину Windows, когда новый будет записан";
+            body.Children.Add(_replace.Margin(150, 2, 0, 4));
+        }
+        body.Children.Add(Ui.Row("Дата выпуска", _date));
 
         body.Children.Add(Ui.Header("Папки"));
         var (ap, ab) = Ui.FolderPicker(s.AudioDir ?? Path.Combine(AppSettings.DefaultDocs, "Аудио"), this);
@@ -300,29 +309,17 @@ public sealed class ExportDialog : ThemedWindow
 
         body.Children.Add(Ui.Header("Имена файлов"));
         body.Children.Add(_preview);
-        if (_previous.Count > 0)
-        {
-            _replace.Content = Ui.Text("Заменить прежний файл: " + Path.GetFileName(_previous[0]), 13);
-            _replace.IsChecked = true;
-            _replace.ToolTip = "Этот отрезок уже экспортировали. Прежний файл уйдёт в корзину Windows, когда новый будет записан";
-            body.Children.Add(_replace.Margin(0, 8, 0, 0));
-        }
 
         var ok = Ui.Button(mode switch { ExportMode.CutFragment => "Сохранить и вырезать", ExportMode.Fragment => "Экспортировать", _ => "Экспортировать" }, Accept, true);
         ok.IsDefault = true;
         _host = host;
         if (host is not null && mode != ExportMode.Export)
         {
-            // Окно фрагмента: слева волна и текст отрезка, справа — параметры сохранения.
-            Width = Math.Min(1500, SystemParameters.WorkArea.Width - 40);
-            _fragPreview = new FragmentPreview(doc, selA, selB, host) { Height = Math.Clamp(SystemParameters.WorkArea.Height - 190, 560, 760), Margin = new Thickness(0, 0, 22, 0) };
-            _fragPreview.RangeChanged += () => { (_selA, _selB) = (_fragPreview.A, _fragPreview.B); ShowRange(); Refresh(); };
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition());
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(590) });
-            grid.Children.Add(_fragPreview);
-            grid.Children.Add(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = Math.Clamp(SystemParameters.WorkArea.Height - 190, 560, 760), Padding = new Thickness(0, 0, 8, 0) }.At(0, 1));
-            SetBody(grid, ok, Ui.Button("Назад", Close));
+            // Окно отрезка: сверху дорожка, под ней слева текст, справа — параметры сохранения.
+            _editor = new SegmentEditor(doc, selA, selB, host);
+            PreviewKeyDown += (_, e) => { if (_editor.HandleKey(e.Key)) e.Handled = true; };
+            _editor.RangeChanged += () => { (_selA, _selB) = (_editor.A, _editor.B); ShowRange(); Refresh(); };
+            SetBody(SegmentLayout(this, _editor, body, 590), ok, Ui.Button("Назад", Close));
             Closed += (_, _) => host.Stop();
         }
         else SetBody(body, ok, Ui.Button("Отмена", Close));
@@ -331,6 +328,22 @@ public sealed class ExportDialog : ThemedWindow
             Refresh();
             if (mode != ExportMode.Export) { _name.Focus(); _name.SelectAll(); }
         };
+    }
+
+    /// <summary>Дорожка во всю ширину окна, под ней — текст отрезка и параметры. Высота — по экрану.</summary>
+    internal static FrameworkElement SegmentLayout(Window w, SegmentEditor editor, FrameworkElement right, double rightWidth)
+    {
+        w.Width = Math.Min(1500, SystemParameters.WorkArea.Width - 40);
+        var grid = new Grid { Margin = new Thickness(0, 14, 0, 0), Height = Math.Clamp(SystemParameters.WorkArea.Height - 460, 260, 720) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(rightWidth) });
+        editor.TextPanel.Margin = new Thickness(0, 0, 22, 0);
+        grid.Children.Add(editor.TextPanel);
+        grid.Children.Add(new ScrollViewer { Content = right, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 8, 0) }.At(0, 1));
+        var all = new DockPanel();
+        all.Children.Add(editor.TrackPanel.Dock(Dock.Top));
+        all.Children.Add(grid);
+        return all;
     }
 
     /// <summary>Время отрезка в лекции, его длина и ссылка — по нынешним границам.</summary>
@@ -354,6 +367,14 @@ public sealed class ExportDialog : ThemedWindow
 
     private TextOptions CurrentText() => new() { Txt = _txt.IsChecked == true, Srt = _srt.IsChecked == true, Vtt = _vtt.IsChecked == true, Zip = _zip.IsChecked == true };
 
+    private DateOnly? _released;
+
+    /// <summary>Номер уже экспортированного отрезка: он сохраняется при переделке.</summary>
+    private static string? IdOfFile(IReadOnlyList<string>? files) =>
+        files?.FirstOrDefault(f => TrackPackage.IsPackage(f) && File.Exists(f)) is { } old && TrackLibrary.TryReadPackage(old) is { Locked: false } known ? AudioMark.Core.Telegram.Publisher.IdOf(known) : null;
+
+    private string? _trackId; // номер переделанного отрезка: в закрытой группе он заменит прежний
+
     private List<SavePlan> BuildPlans(bool validate, TrackKey? key = null)
     {
         var st = _doc.State;
@@ -362,8 +383,8 @@ public sealed class ExportDialog : ThemedWindow
         var enc = _format?.Settings ?? App.Settings.Encode;
         var text = CurrentText();
         var plans = new List<SavePlan>();
-        SavePlan Make(long a, long b, string name, int? no = null, int? total = null, string? prefix = null, bool range = true, int? marker = null) =>
-            FragmentSaver.Plan(st, R, a, b, name, _doc.Title, ad, td, enc, text, _doc.SubtitleKind, no, total, prefix, range, _doc.SourceUrl, key, marker);
+        SavePlan Make(long a, long b, string name, int? no = null, int? total = null, string? prefix = null, bool range = true, int? marker = null, string? id = null) =>
+            FragmentSaver.Plan(st, R, a, b, name, _doc.Title, ad, td, enc, text, _doc.SubtitleKind, no, total, prefix, range, _doc.SourceUrl, key, marker, _released, id ?? _trackId);
 
         if (_mode != ExportMode.Export)
         {
@@ -377,7 +398,7 @@ public sealed class ExportDialog : ThemedWindow
         {
             var all = st.GetTracks();
             foreach (var (box, t) in _tracks)
-                if (box.IsChecked == true) plans.Add(Make(t.Start, t.End, t.Name, t.Index, all.Count, $"{t.Index:00} ", marker: t.MarkerId));
+                if (box.IsChecked == true) plans.Add(Make(t.Start, t.End, t.Name, t.Index, all.Count, $"{t.Index:00} ", marker: t.MarkerId, id: validate ? IdOfFile(t.Files) : null));
         }
         return plans;
     }
@@ -409,8 +430,14 @@ public sealed class ExportDialog : ThemedWindow
             Dialogs.Info(this, Title, "Укажите папки для аудио и текста.");
             return;
         }
+        if (!DateField.Read(this, _date, out _released)) return;
+        if (_released != _doc.Released)
+        {
+            _doc.ReleasedByHand = _released; // исправленная дата запоминается в проекте: у всех отрезков лекции она одна
+            _doc.MarkDirty();
+        }
         // исправления текста из окна фрагмента сначала сохраняются в проекте, затем попадают в файлы
-        if (_fragPreview is not null && _host is not null && _fragPreview.Edits() is { Count: > 0 } edits && !_host.ApplyText(edits))
+        if (_editor is not null && _host is not null && _editor.Edits() is { Count: > 0 } edits && !_host.ApplyText(edits))
         {
             Dialogs.Error(this, Title, "Не удалось сохранить исправления текста в проекте.");
             return;
@@ -421,6 +448,7 @@ public sealed class ExportDialog : ThemedWindow
             try { key = TrackPasswordStore.Key(); }
             catch (InvalidOperationException ex) { Dialogs.Error(this, Title, ex.Message); return; }
         }
+        _trackId = _replace.IsChecked == true ? IdOfFile(_previous) : null;
         List<SavePlan> plans;
         try { plans = BuildPlans(true, key); }
         catch (Exception ex) { Dialogs.Error(this, Title, "Некорректный путь: " + ex.Message); return; }
